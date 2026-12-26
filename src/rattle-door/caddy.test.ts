@@ -17,6 +17,11 @@ import { folder, ran, REAL, startDoor, startPages, website, type Running } from 
 const skip = coreRunsHere() || (caddy() ? false : 'there is no caddy in PATH or CADDY');
 const SNIPPET = readFileSync(new URL('../../deploy/door/Caddy.snippet', import.meta.url), 'utf8');
 const [MAIN, RENT] = ['charterhome.dev', 'rent.charterhome.dev'] as const;
+/** A line of the snippet that begins a site: its names. */
+const SITE = /^[a-z0-9].*\{$/;
+const namesOf = (line: string): string[] => line.slice(0, -2).split(', ');
+/** The old names, for callers that still use them. */
+const ALIASES = SNIPPET.split('\n').filter((line) => SITE.test(line)).flatMap(namesOf).filter((name) => name !== MAIN && name !== RENT);
 
 type Until = Pick<TestContext, 'after'>;
 
@@ -33,7 +38,7 @@ function snippetOn(port: number, pages: string, door: string): string {
     return text.replace(from, to);
   };
   const lines = put(SNIPPET, /charter-pages:3702/g, pages).replace(/charter-door:3701/g, door).split('\n');
-  return lines.map((line) => (/^[a-z0-9].*\{$/.test(line) ? `${line.slice(0, -2).split(', ').map((name) => `http://${name}:${port}`).join(', ')} {\n\tbind 127.0.0.1` : line)).join('\n');
+  return lines.map((line) => (SITE.test(line) ? `${namesOf(line).map((name) => `http://${name}:${port}`).join(', ')} {\n\tbind 127.0.0.1` : line)).join('\n');
 }
 
 /** Caddy before these two, until the end of the test. */
@@ -128,8 +133,9 @@ const KINDS: [method: string, path: string, status: number][] = [['GET', '/agent
 test('pages come from the Rattle program', { skip }, async (t) => {
   const { port, dir } = await start(t);
   const bytes = (name: string): Buffer => readFileSync(join(dir, name));
+  assert.equal(ALIASES.length, 2);
   for (const [host, path, name] of [
-    [MAIN, '/', 'home.html'], [RENT, '/', 'index.html'], ['charter.mainnet.toonprotocol.dev', '/', 'index.html'], [MAIN, '/agents', 'agents.html'], [RENT, '/agents', 'agents.html'], [MAIN, '/app.js', 'app.js'], [MAIN, '/allow', 'allow.html'],
+    [MAIN, '/', 'home.html'], [RENT, '/', 'index.html'], ...ALIASES.map((alias) => [alias, '/', 'index.html'] as const), [MAIN, '/agents', 'agents.html'], [RENT, '/agents', 'agents.html'], [MAIN, '/app.js', 'app.js'], [MAIN, '/allow', 'allow.html'],
     [MAIN, '/.well-known/x402list.txt', 'well-known/x402list.txt'],
   ] as const) {
     const it = await ask(port, 'GET', path, { host });

@@ -150,7 +150,7 @@ test('every image that runs npm run build has the files the page is built from',
   const files = ['deploy', 'jobs'].flatMap((d) => readdirSync(join(root, d), { recursive: true, encoding: 'utf8' }).map((f) => join(d, f)))
     .filter((f) => /(^|\/)Dockerfile[^/]*$/.test(f) && !f.includes('node_modules'));
   const built = files.filter((f) => /^RUN npm run build/m.test(readFileSync(join(root, f), 'utf8')));
-  assert.deepEqual(built.sort(), ['deploy/allow/Dockerfile', 'deploy/door/Dockerfile', 'deploy/fund/Dockerfile']);
+  assert.deepEqual(built.sort(), ['deploy/allow/Dockerfile', 'deploy/door/Dockerfile', 'deploy/fund/Dockerfile', 'deploy/pages/Dockerfile']);
   for (const file of built) {
     const dockerfile = readFileSync(join(root, file), 'utf8');
     const buildStage = dockerfile.slice(0, dockerfile.indexOf('RUN npm run build'));
