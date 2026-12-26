@@ -1,4 +1,4 @@
-//! The dates of HTTP, such as `Sat, 26 Dec 2026 13:00:00 GMT`. That is the one form that a server may write, and the one that browsers and caches send. `Date.parse`,
+//! The dates of HTTP, such as `Sat, 26 Dec 2026 13:00:00 GMT`, and of the request log, such as `2026-12-26T13:00:00.000Z`. The first is the one form that a server may write, and the one that browsers and caches send. `Date.parse`,
 //! which the door in TypeScript reads them with, takes many others. Here they are no date (rattle/README.md).
 //!
 //! No contract speaks of any of this.
@@ -12,9 +12,8 @@ const TO_1970: u64 = 719468;
 /// The last second that has a year of four digits.
 pub const LAST: u64 = 253402300799;
 
-/// The date of a time in seconds since 1970, of at most `LAST`.
-pub fn write(seconds: u64) -> String {
-    let (day_count, second) = (seconds / 86400, seconds % 86400);
+/// The year, the month from 0 for January, and the day of the month, of a day since 1970.
+fn date_of(day_count: u64) -> (u64, u64, u64) {
     // Counted from the first of March, so that a leap day is the last of its year. An era has 400 years.
     let days = day_count.saturating_add(TO_1970);
     let (era, day) = (days / 146097, days % 146097);
@@ -24,10 +23,14 @@ pub fn write(seconds: u64) -> String {
     let date = day.saturating_sub(month.saturating_mul(153).saturating_add(2) / 5).saturating_add(1);
     // January is the tenth month of a year that begins with March.
     let year = year.saturating_add(era.saturating_mul(400)).saturating_add(if month >= 10 { 1 } else { 0 });
-    let month = (month % 12 + 2) % 12;
+    (year, (month % 12 + 2) % 12, date)
+}
 
+/// The date of a time in seconds since 1970, of at most `LAST`.
+pub fn write(seconds: u64) -> String {
+    let (year, month, date) = date_of(seconds / 86400);
     let mut out = String::new();
-    out.push_str(name_at(&DAYS, day_count % 7));
+    out.push_str(name_at(&DAYS, seconds / 86400 % 7));
     out.push_str(", ");
     push_number(date, 2, &mut out);
     out.push(' ');
@@ -35,13 +38,36 @@ pub fn write(seconds: u64) -> String {
     out.push(' ');
     push_number(year, 4, &mut out);
     out.push(' ');
-    push_number(second / 3600, 2, &mut out);
-    out.push(':');
-    push_number(second / 60 % 60, 2, &mut out);
-    out.push(':');
-    push_number(second % 60, 2, &mut out);
+    push_time(seconds % 86400, &mut out);
     out.push_str(" GMT");
     out
+}
+
+/// A time in milliseconds since 1970 as `toISOString` writes it, up to the year 9999.
+pub fn write_iso(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (year, month, date) = date_of(seconds / 86400);
+    let mut out = String::new();
+    push_number(year, 4, &mut out);
+    out.push('-');
+    push_number(month.saturating_add(1), 2, &mut out);
+    out.push('-');
+    push_number(date, 2, &mut out);
+    out.push('T');
+    push_time(seconds % 86400, &mut out);
+    out.push('.');
+    push_number(ms % 1000, 3, &mut out);
+    out.push('Z');
+    out
+}
+
+/// A second of a day, as `13:00:00`.
+fn push_time(second: u64, out: &mut String) {
+    push_number(second / 3600, 2, out);
+    out.push(':');
+    push_number(second / 60 % 60, 2, out);
+    out.push(':');
+    push_number(second % 60, 2, out);
 }
 
 fn name_at(names: &[&'static str], place: u64) -> &'static str {

@@ -3,18 +3,18 @@
 //!     charter-door pages
 //!
 //! Answers for the files of the built website, for those under `/.well-known/` and for `/v1/rattle-checks`, as the door in TypeScript does
-//! (src/door/server.ts), until it is stopped. It reads the files once, at start (files.rt), and has no key, no secret and no data. Its settings are variables:
+//! (src/door/server.ts), until it is stopped. It reads the files once, at start (files.rt), and has no key and no data. It writes nothing but the request log. Its settings are variables:
 //!
 //!     CHARTER_PAGES_ADDRESS   where it listens, such as 0.0.0.0:3702
 //!     CHARTER_PAGES_DIR       the folder with the website, web/dist
 //!     CHARTER_RATTLE_PAGE     `on` serves the page /rattle and its rows. Otherwise both are 404
-//!     CHARTER_REQUEST_LOG     taken and not used yet
-//!     CHARTER_PAGES_LOG_DIR   taken and not used yet
+//!     CHARTER_REQUEST_LOG     `off` for no request log (reqlog.rt)
+//!     CHARTER_PAGES_LOG_DIR   the folder for its two files, `requests-pages.jsonl` and `requests-pages.jsonl.1`. Needed unless the log is off
 //!
 //! It exits with 1 when one is wrong or missing, when the environment has any other name that starts with `CHARTER_`, when a file can't be read, or when it can't
 //! listen, and says which.
 //!
-//!     charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate>
+//!     charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>
 //!
 //! The same with other limits (`LIMITS`), so that a test need not wait. Each has to be at least as strict as the real one, and the address one of this machine, or it exits with 1.
 //!
@@ -42,6 +42,9 @@ mod files;
 /// Which answer a request gets.
 mod pages;
 
+/// The request log.
+mod reqlog;
+
 /// The server.
 mod serving;
 
@@ -50,27 +53,40 @@ mod sha1;
 
 use base::framed::{ERRORS, OUTPUT, write_all};
 use base::http::client::{To, call};
+use reqlog::{Log, Room};
 use serving::{Limits, Site};
 
-const USAGE: &str = "usage: charter-door pages [--test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate>] | charter-door health <port>\n";
+const USAGE: &str = "usage: charter-door pages [--test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>] | charter-door health <port>\n";
 
 const ADDRESS: &str = "CHARTER_PAGES_ADDRESS";
 const FOLDER: &str = "CHARTER_PAGES_DIR";
 const RATTLE_PAGE: &str = "CHARTER_RATTLE_PAGE";
+const LOG: &str = "CHARTER_REQUEST_LOG";
+const LOG_FOLDER: &str = "CHARTER_PAGES_LOG_DIR";
 
 /// Every setting. Any other name that starts with `CHARTER_` is refused: it may be one with a slip in it, or that of a key, which has no place here.
-const KNOWN: [&str; 5] = [ADDRESS, FOLDER, RATTLE_PAGE, "CHARTER_REQUEST_LOG", "CHARTER_PAGES_LOG_DIR"];
+const KNOWN: [&str; 5] = [ADDRESS, FOLDER, RATTLE_PAGE, LOG, LOG_FOLDER];
 
 /// Those of `Limits::usual` of base/http/server.rt. Caddy keeps a connection for 2 minutes, so that it is the one to close. Of an answer the client has to take something every
 /// 30 seconds, and 8 KiB a second on average, with 30 seconds more for pauses.
 const LIMITS: Limits = Limits { connections: 128, requests: 1000, head_ms: 10000, idle_ms: 125000, taken_ms: 30000, least_rate: 8192 };
 
+/// What the request log may take: of memory twice these bytes, since as many may be on their way to the disk, and of the disk twice the file, as src/door/reqlog.ts has it.
+const ROOM: Room = Room { lines: 500, bytes: 262144, file: 5242880, day_ms: 86400000 };
+
 const HEALTH_MS: u64 = 3000;
+
+/// What `--test-limits` gives.
+#[derive(Clone, Copy)]
+struct Tested {
+    limits: Limits,
+    day_ms: u64,
+}
 
 #[derive(Drop)]
 enum Command {
     /// With limits for a test, or without.
-    Pages(Option<Limits>),
+    Pages(Option<Tested>),
     Health(u16),
 }
 
@@ -89,7 +105,9 @@ fn read_arguments() -> Option<Command> {
                 let idle_ms = number(arguments.next_bytes()?)?;
                 let taken_ms = number(arguments.next_bytes()?)?;
                 let least_rate = number(arguments.next_bytes()?)?;
-                Command::Pages(Some(Limits { connections: usize::try_from(connections).ok()?, requests, head_ms, idle_ms, taken_ms, least_rate }))
+                let day_ms = number(arguments.next_bytes()?)?;
+                let limits = Limits { connections: usize::try_from(connections).ok()?, requests, head_ms, idle_ms, taken_ms, least_rate };
+                Command::Pages(Some(Tested { limits, day_ms }))
             }
             Some(_) => return None,
         }
@@ -107,8 +125,10 @@ fn number(argument: &[u8]) -> Option<u64> {
 }
 
 /// Whether none of these lets a client have more than the real ones do.
-fn is_as_strict(it: Limits) -> bool {
-    it.connections <= LIMITS.connections
+fn is_as_strict(tested: Tested) -> bool {
+    let it = tested.limits;
+    tested.day_ms <= ROOM.day_ms
+        && it.connections <= LIMITS.connections
         && it.requests <= LIMITS.requests
         && it.head_ms <= LIMITS.head_ms
         && it.idle_ms <= LIMITS.idle_ms
@@ -170,13 +190,13 @@ fn said(name: &str, what: &str) -> String {
 
 /// Serves until it is stopped. It returns only when it can't, with why.
 #[unconfined]
-fn serve_pages(tested: Option<Limits>) -> String {
-    let limits = match tested {
+fn serve_pages(tested: Option<Tested>) -> String {
+    let Tested { limits, day_ms } = match tested {
         Some(it) if is_as_strict(it) => it,
         Some(_) => return "--test-limits: one lets a client have more than the real one".to_string(),
-        None => LIMITS,
+        None => Tested { limits: LIMITS, day_ms: ROOM.day_ms },
     };
-    match start(tested.is_some()) {
+    match start(tested.is_some(), day_ms) {
         Ok((site, listener)) => {
             serving::serve(listener, Arc::new(site), limits);
             "can't serve".to_string()
@@ -186,7 +206,7 @@ fn serve_pages(tested: Option<Limits>) -> String {
 }
 
 #[unconfined]
-fn start(is_test: bool) -> Result<(Site, TcpListener), String> {
+fn start(is_test: bool, day_ms: u64) -> Result<(Site, TcpListener), String> {
     let env = variables();
     let env = env.as_slice();
     look_over(env)?;
@@ -201,7 +221,8 @@ fn start(is_test: bool) -> Result<(Site, TcpListener), String> {
         Err(why) => return Err(said(FOLDER, why.as_str())),
     };
     let count = files.count();
-    let site = Site { files, rattle_page: value(env, RATTLE_PAGE) == Some("on") };
+    let log = if value(env, LOG) == Some("off") { None } else { Some(Log::new(needed(env, LOG_FOLDER)?, Room { day_ms, ..ROOM })) };
+    let site = Site { files, rattle_page: value(env, RATTLE_PAGE) == Some("on"), log };
     let Ok(listener) = TcpListener::bind(address) else { return Err(said(ADDRESS, ": can't listen there")); };
     if !serving::bound(&listener) {
         return Err("can't bound the buffers of its connections".to_string());

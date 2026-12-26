@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { rattlePageOn } from '../door/config.js';
 import { HOSTS_FILE, HostRegistry } from '../door/hosts.js';
 import { DoorLedger } from '../door/ledger.js';
+import type { RequestSink } from '../door/reqlog.js';
 import { doorApp } from '../door/server.js';
 import { freePort } from '../rattle-base/serve.js';
 
@@ -23,14 +24,16 @@ export interface Limits {
   idleMs: number;
   takenMs: number;
   leastRate: number;
+  /** How long one secret of the request log is used. */
+  dayMs: number;
 }
 
 /** Those that the program has by itself (`LIMITS` in rattle/door/src/main.rt). */
-export const REAL: Limits = { connections: 128, requests: 1000, headMs: 10_000, idleMs: 125_000, takenMs: 30_000, leastRate: 8192 };
+export const REAL: Limits = { connections: 128, requests: 1000, headMs: 10_000, idleMs: 125_000, takenMs: 30_000, leastRate: 8192, dayMs: 86_400_000 };
 
 export const testLimits = (change: Partial<Limits>): string[] => {
   const it = { ...REAL, ...change };
-  return ['--test-limits', ...[it.connections, it.requests, it.headMs, it.idleMs, it.takenMs, it.leastRate].map(String)];
+  return ['--test-limits', ...[it.connections, it.requests, it.headMs, it.idleMs, it.takenMs, it.leastRate, it.dayMs].map(String)];
 };
 
 export interface Running {
@@ -44,7 +47,8 @@ type Until = Pick<TestContext, 'after'>;
 /** A folder of its own, which goes at the end. */
 export function folder(t: Until): string {
   const dir = mkdtempSync(join(tmpdir(), 'charter-pages-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The program may be about to end, and still write its log there.
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 }
 
@@ -65,10 +69,10 @@ export async function ran(args: string[], env: Record<string, string>): Promise<
   return { status, ...said };
 }
 
-/** Starts `charter-door pages` on 127.0.0.1, with these settings beside the address, and with its own limits unless some are given. */
-export async function startPages(t: Until, env: Record<string, string>, limits?: Partial<Limits>): Promise<Running & { pid: number }> {
+/** Starts `charter-door pages` on 127.0.0.1, with these settings beside the address, and with its own limits unless some are given. With no folder for it, it has no request log. */
+export async function startPages(t: Until, env: Record<string, string>, limits?: Partial<Limits>): Promise<Running & { pid: number; said: () => string }> {
   const port = await freePort();
-  const child = spawn(DOOR_PROGRAM, ['pages', ...(limits ? testLimits(limits) : [])], { env: { CHARTER_PAGES_ADDRESS: `127.0.0.1:${port}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(DOOR_PROGRAM, ['pages', ...(limits ? testLimits(limits) : [])], { env: { CHARTER_PAGES_ADDRESS: `127.0.0.1:${port}`, ...(env.CHARTER_PAGES_LOG_DIR ? {} : { CHARTER_REQUEST_LOG: 'off' }), ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let error = '';
   child.stderr.on('data', (part: Buffer) => { error += part.toString(); });
   const ended = once(child, 'close');
@@ -79,11 +83,11 @@ export async function startPages(t: Until, env: Record<string, string>, limits?:
   t.after(stop);
   // It says so once it listens.
   await Promise.race([once(child.stdout, 'data'), ended.then(([status]) => { throw new Error(`charter-door ended with ${String(status)}: ${error}`); })]);
-  return { port, stop, pid: child.pid! };
+  return { port, stop, pid: child.pid!, said: () => error };
 }
 
-/** The door in TypeScript on 127.0.0.1, with the same website and page as `startPages` has from these settings, and with stand-ins for the rest. */
-export async function startDoor(t: Until, env: Record<string, string>): Promise<Running> {
+/** The door in TypeScript on 127.0.0.1, with the same website and page as `startPages` has from these settings, and with stand-ins for the rest. With `requestSink` it stands behind one proxy, as in service. */
+export async function startDoor(t: Until, env: Record<string, string>, requestSink?: RequestSink): Promise<Running> {
   const dataDir = folder(t);
   const never = (what: string) => (): never => { throw new Error(`no test of these asks for ${what}`); };
   const server = doorApp({
@@ -95,6 +99,7 @@ export async function startDoor(t: Until, env: Record<string, string>): Promise<
     dataDir,
     webDir: env.CHARTER_PAGES_DIR!,
     rattlePage: rattlePageOn(env),
+    ...(requestSink ? { requestSink, trustProxy: 1 } : {}),
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   const { port } = server.address() as { port: number };

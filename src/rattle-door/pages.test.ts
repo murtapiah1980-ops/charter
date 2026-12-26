@@ -362,7 +362,7 @@ test('where the two differ, as rattle/README.md lists it', { skip }, async () =>
 
 test('refused at start, by name', { skip }, async (t) => {
   const { dir } = await both();
-  const env = { CHARTER_PAGES_ADDRESS: `127.0.0.1:${await freePort()}`, CHARTER_PAGES_DIR: dir };
+  const env = { CHARTER_PAGES_ADDRESS: `127.0.0.1:${await freePort()}`, CHARTER_PAGES_DIR: dir, CHARTER_REQUEST_LOG: 'off' };
   const refused = async (what: Record<string, string>, says: RegExp): Promise<void> => {
     const { status, output, error } = await ran(['pages'], what);
     assert.equal(status, 1, error);
