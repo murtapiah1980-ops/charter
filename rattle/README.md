@@ -6,7 +6,7 @@ says how a server gets the host. `core/` is a program of its own, and shares one
 
 | Path | What it is |
 |---|---|
-| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server and a client, `sha256.rt` makes a digest, `door_message.rt` makes the text that the door signs, `signer.rt` finds who signed a message, with `keccak.rt` and `secp256k1.rt`, `base64.rt` is base64, `lines.rt` splits a file of lines, `store.rt` keeps files, and `framed.rt` reads the questions of tests |
+| `base/src/` | The shared modules. `json.rt` reads and writes JSON, `http/` reads and writes the heads and bodies of HTTP/1.1, and has a server and a client, `sha256.rt` makes a digest, `hmac.rt` one under a key, `door_message.rt` makes the text that the door signs, `signer.rt` finds who signed a message, with `keccak.rt` and `secp256k1.rt`, `base64.rt` is base64, `lines.rt` splits a file of lines, `store.rt` keeps files, and `framed.rt` reads the questions of tests |
 | `base/specs/` | What the contracts mean. **To know what is promised, read these**, `Json.antt` for JSON, `Http.antt` for HTTP and `Lines.antt` for a file of lines. `Reading.antt`, and the last part of `Http.antt` and of `Lines.antt`, are what private functions promise one another, but for `Fits` in `Http.antt`, which is in the contracts of `Chunks::new` and `Chunks::add` |
 | `base/proofs/` | Why it holds. Rattle checks these, so you need not. `Examples.antt` has worked examples |
 | `check/` | `base-check`, which answers questions about `base/` for the tests (`src/rattle-base/check.ts`) |
@@ -107,6 +107,15 @@ see "Requests from the door", below.
 A test pins each of these, that the origin is taken as it is given, and that a body which is not UTF-8 is hashed as it is.
 `m` can't bring `door_message` such a body or a larger `ts`, so the body is pinned through `s`, and the time by its refusal.
 No other difference is known.
+
+## HMAC-SHA256
+
+`hmac_sha256(key, message)` gives the digest of RFC 2104, with a key of any length. It copies the message, so its caller has to have a limit on its length.
+
+**What Rattle checked:** the code does not panic. Nothing else.
+
+**What is only tested** (`src/rattle-base/message.test.ts`): that it is right, against the seven cases of RFC 4231 and against `node:crypto` on 5,000 random keys and messages of 0 to 200 bytes, with a key
+of each length among them.
 
 ## Who signed
 
@@ -987,17 +996,18 @@ The part of the door that is in Rattle: the website. It gives the answers of the
 |---|---|
 | `charter-door pages` | Reads the website into memory, writes one line, and serves until it is stopped. It exits with 1 when it can't, and says why |
 | `charter-door health <port>` | Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, else with 1. So also with 1 while each of the 128 connections is taken, though the website is up for those who have one |
-| `charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate>` | For tests: the same with stricter limits. It exits with 1 if one of them lets a client have more than the real one, or if the address is not one of this machine |
+| `charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate> <day ms>` | For tests: the same with stricter limits. It exits with 1 if one of them lets a client have more than the real one, or if the address is not one of this machine |
 
 | Setting | |
 |---|---|
 | `CHARTER_PAGES_ADDRESS` | An IP address and a port, such as `0.0.0.0:3702` |
 | `CHARTER_PAGES_DIR` | The folder with the website |
 | `CHARTER_RATTLE_PAGE` | `on` serves `/rattle` and its rows. With anything else they are 404, as in the other door |
-| `CHARTER_REQUEST_LOG`, `CHARTER_PAGES_LOG_DIR` | Taken, and not used yet |
+| `CHARTER_REQUEST_LOG` | `off` for no request log |
+| `CHARTER_PAGES_LOG_DIR` | The folder for the request log. Needed unless that is off |
 
 **Any other name that starts with `CHARTER_` stops it at start**, also when it is empty. The message has the name and not the value. So the env file of the door, with the names of its keys, can't be given to it by
-mistake. It has no key, no secret and no data, and calls nobody.
+mistake. It has no key and no data, and calls nobody. It writes nothing but the two files of the request log.
 
 **The files are read once, at start**, so no request reaches the disk: a path only chooses from a table of names. A new website needs a new start. There may be 2,000 files and as many folders, 16 MiB
 in one file and 64 MiB in all, and a size is looked at before memory is taken for it. These stop it at start: more than that, no `index.html`, a file that can't be read, a symbolic link, anything else that is
@@ -1020,12 +1030,56 @@ a client has as long as it needs for a large file, if it goes on taking it.
 | Between two requests | 125 s | 1 s |
 | For a client to take any of an answer, and the end of the last one | 30 s | 1 s, 2.5 s and 3 s |
 | What it has to take on average, beyond that time | 8 KiB/s | 128 KiB/s |
+| Lines of the request log that wait for the disk, and their bytes | 500 and 256 KiB (`ROOM`) | 500, where nobody took them |
+| The file of the request log | 5 MiB | 5 MiB |
+| How long one secret of the request log is used | A day of UTC | 1 s |
 
-So the tests show that the code keeps the shorter times. Of the longer ones only the 30 seconds were seen at work, in the measurement below.
+So the tests show that the code keeps the shorter times. Of the longer ones only the 10 and the 30 seconds were seen at work, in the measurements below.
 
 **Memory.** No answer copies a file: it is sent from where it is. Linux keeps what was sent and not taken, and that counts as memory of the container, so the program has it keep no more than 128 KiB for a
-connection. A connection has its place until its client took what was sent. One who does not is reset, so that nothing is left of it. Measured with a container of 64 MiB and 128 clients who asked for the largest file of the website and read
-nothing, three times one after another: about 40 MB at most, of which 22 MB were for the connections. Without the bound on what Linux keeps, the first 128 took over 90 MB, and the container was killed.
+connection. A connection has its place until its client took what was sent. One who does not is reset, so that nothing is left of it.
+
+The buffers for all connections are made at the start, and one head is taken apart at a time. So a connection holds nothing else while its client is waited for. Before that, 64 clients who asked very often with
+heads of many lengths had the program killed for its memory. `src/rattle-door/memory.sh` measures it in a container of 1 CPU and 64 MiB, which are 65,536 kB, with clients whose heads are nearly as long as may be:
+
+| 500 clients at once, of whom 128 get a place | Highest of the container | A page beside them |
+|---|---|---|
+| Ask for the largest file and read nothing | 37,092 kB, of it 22,488 for the connections | Refused until they are cut off after 30 s, then after 1 ms |
+| Never end their head | 14,488 kB | Refused until they are cut off after 10 s, then after 1 ms |
+| Ask again and again, with heads of any length | 37,248 kB, of it some for the file of the log | Refused until one of them has had its 1,000 answers, then after 108 ms |
+
+**More than 128 were not possible.** With places for 640, the 500 who read nothing took 132,936 kB, and 70,400 with an eighth of the room that Linux may keep for each. So whoever has every place keeps others out until
+the times above are over, and their requests go to the other door.
+
+### The request log
+
+A line of JSON for each request that was answered, in `requests-pages.jsonl`, with the fields of the other door's log (`RequestEntry` in `src/door/reqlog.ts`) and by the same rules. Before the file would have more than 5 MiB it becomes
+`requests-pages.jsonl.1`, in the place of the one before. The files have mode 0600. A line never has the address of a client, a query, a body, or an id: a segment of a path that has 32 or more hex digits
+in lower case, and nothing else once it is decoded, is `:id`.
+
+- `v` is 10 hex digits of the HMAC of the address, which is the last one in `X-Forwarded-For`, or that of the connection if there is none. The secret is 32 bytes of `/dev/urandom`, only in memory, and another each
+  day of UTC and at each start. If it can't be read, a line has no `v`. The other door has a secret of its own, so **a code of one log can't be matched with one of the other.**
+- **Lines can be lost.** No answer waits for the disk: one thread writes, and when 500 lines or 256 KiB wait for it, the next is dropped. So is a line that can't be written, as on a full disk. How many is written to the
+  standard error, at most once a minute, with the next line that is written or fails. Nothing is synced, and the lines that wait when the program is stopped are gone.
+- There is no line for a head that can't be read, which is a 400, for a connection that is refused a place, or for an answer that its client did not take.
+
+**What is only tested** (`src/rattle-door/reqlog.test.ts`): that 301 requests give the same lines in both logs, but for the time, `ms` and `v`; that 3,000 random referrers have the host that `URL` gives; what `v` is; the change of files;
+and that answers stay the same with a full disk, a folder that can't be written, and a disk that never answers. The lines differ here:
+
+| | TypeScript | Here |
+|---|---|---|
+| A referrer whose host is not ASCII, also as escapes | `xn--..`, or escapes | No `ref` |
+| One with an IPv4 address in another form than `127.0.0.1`, or an IPv6 address that ends in an IPv4 one | Written anew | No `ref` |
+| One with a name in `xn--` that stands for nothing | No `ref` | The name |
+| One of `file:` with a host, or with a host of more than 255 characters | The host | No `ref` |
+| A method that Node does not know | 400, and no line | A line, with at most 20 characters of it |
+
+### Many visitors
+
+`src/rattle-door/visitors.test.ts` has 500 slow connections at once: the program never has more than 128 of them, a page comes within 2 seconds of the end of their time, and threads and open files are then as many
+as before. `src/rattle-door/soak.sh` is a longer run, in the container of 1 CPU and 64 MiB, with 640 requests a second of which one in ten is hostile (`soak.ts` lists them). It fails on one
+wrong answer, on a broken line of the log, on a thread or file that is left, and if the highest memory of the last third of the time is more than 10% above that of the middle third. 20 minutes of it on 26 December 2026: 691,051 right
+requests and 76,949 hostile ones, 0 wrong. The highest of each third was 22,452, 22,848 and 23,240 kB, and of single moments 35,192 kB.
 
 ### Where the pages differ
 
@@ -1051,6 +1105,7 @@ one byte, 0 for ok or 1 for refused, a length the same way, and the bytes, which
 |---|---|---|
 | `j` | Reads JSON and writes it back | `Syntax`, `Depth`, `Utf8`, `Trailing` |
 | `s` | The SHA-256 of the bytes, in hex | |
+| `h` | The HMAC-SHA256 in hex, for `[key, message]`, both in hex in lower case | Those of `j`; `shape` for anything else |
 | `m` | The door's message for a JSON array `[origin, method, path, body, ts]`: four strings and a whole number that is not negative | Those of `j`; `shape` for anything but five items of these types; `ts` for another number; `method` for one that is not ASCII |
 | `g` | The value of a key, for `[value, key]`, written as `j` does | Those of `j`; `shape` for anything but a value and a string; `None` when `get` gives none |
 | `b` | The bytes in base64 | |
@@ -1085,7 +1140,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - --exclude bin rattle core/src/rules/pai
 scp 'root@<server>:/root/charter-rattle/rattle/bin/*' rattle/bin/
 ```
 
-The tests in `src/rattle-host/` need the same tmpfs, and nothing else but for those with a real Docker, below. Those in `src/rattle-door/` need nothing. Those in `src/rattle-base/` need four things, or some of them skip: a user that
+The tests in `src/rattle-host/` need the same tmpfs, and nothing else but for those with a real Docker, below. Those in `src/rattle-door/` need the tmpfs for one test, and a user that is not root for another. Those in `src/rattle-base/` need four things, or some of them skip: a user that
 is not root, since root may read everything; a tmpfs of 64 KiB, in `RATTLE_SMALL_DISK`; Caddy 2.10.2, in `CADDY`; and Docker's socket,
 which one test asks for `/version` and nothing else. From a copy of the repo with its
 `node_modules` for Linux, all of it readable by that user:

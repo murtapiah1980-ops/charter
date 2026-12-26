@@ -73,16 +73,27 @@ When "Charter door down" arrives:
 ## Who reaches the door
 
 The door appends one JSON line per request to `/root/charter-door/data/requests.jsonl`: time, method, path, status,
-milliseconds, user agent, the referrer's host, and whether a payment header came with it. It never records the client
+milliseconds, user agent, the referrer's host, a code for the visitor, and whether a payment header came with it. It never records the client
 IP, the query string or the body. Past 5 MiB the file rolls to `requests.jsonl.1`, one old file kept.
-`CHARTER_REQUEST_LOG=off` in door.env turns it off. The canary's own requests are in there too. On the box:
+`CHARTER_REQUEST_LOG=off` in door.env turns it off. The canary's own requests are in there too.
+
+`charter-door pages`, the website in Rattle, keeps the same lines in a file of its own, `requests-pages.jsonl`, and `requests-pages.jsonl.1`, in the folder
+that `CHARTER_PAGES_LOG_DIR` names. Whoever answered a request has its line, so read both.
+
+- **Lines of `requests-pages.jsonl` can be missing.** Under more load than the disk takes, or on a full disk, it drops lines rather than wait. It says how many in its own output:
+  `charter-door pages: 12 lines of the request log were dropped`.
+- **A visitor's code, `v`, can't be matched between the two logs.** Each program makes it with a secret of its own, which is another each day and after each start. So one visitor has one code in each, and to count
+  the visitors of both together counts most of them twice.
+
+On the box, with the folder of the second in `PAGES`:
 
 ```bash
-jq -r '.ua // "(none)"' /root/charter-door/data/requests.jsonl | sort | uniq -c | sort -rn | head -20
+PAGES=<the folder of CHARTER_PAGES_LOG_DIR>
+jq -r '.ua // "(none)"' /root/charter-door/data/requests.jsonl "$PAGES"/requests-pages.jsonl | sort | uniq -c | sort -rn | head -20
 ```
 
 ```bash
-jq -r 'select(.paid or .p == "/v1/rent" or .p == "/openapi.json" or .p == "/llms.txt") | [.t,.m,.p,.s,.paid,.ua] | @tsv' /root/charter-door/data/requests.jsonl | tail -40
+jq -r 'select(.paid or .p == "/v1/rent" or .p == "/openapi.json" or .p == "/llms.txt") | [.t,.m,.p,.s,.paid,.ua] | @tsv' /root/charter-door/data/requests.jsonl "$PAGES"/requests-pages.jsonl | sort | tail -40
 ```
 
 ## Daily spend (headroom retired)
