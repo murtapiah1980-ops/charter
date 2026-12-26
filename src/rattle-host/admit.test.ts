@@ -441,3 +441,18 @@ test('a request without the headers of the door is answered before its body is t
   await Promise.all(Array.from({ length: 200 }, async () => early(t, port, await no(), 3)));
   assert.equal((await exchange(port, wire(await get(Date.now())))).status, 404);
 });
+
+test('a sleep body that is an array is refused by both hosts, where {} is read', { skip }, async (t) => {
+  // The Rattle host reads a sleep body only as an object, and parseSleep refuses an array too. The TypeScript
+  // host spread the body to take allowShort out of it, which made [] into {}: the schedule a home has, kept.
+  const { theirs, ours } = await startHosts(t);
+  for (const { port } of [theirs, ours]) {
+    // A lease that is there, closed at its open since the image is not allowed, so sleep is judged on its body.
+    const opened = await exchange(port, wire(await post(Date.now(), '{"job":{"image":"nope","args":{}}}', { path: '/v1/leases' })));
+    assert.equal(opened.status, 200, JSON.stringify(opened));
+    const sleep = `/v1/leases/${(opened.json as { leaseId: string }).leaseId}/sleep`;
+    assert.deepEqual(await exchange(port, wire(await post(Date.now(), '[]', { path: sleep }))), { status: 400, json: { error: 'bad_request' } });
+    // {} is read as a schedule. Sleep is off on these hosts, so that is what it answers.
+    assert.deepEqual(await exchange(port, wire(await post(Date.now(), '{}', { path: sleep }))), { status: 409, json: { error: 'sleep_off' } });
+  }
+});
