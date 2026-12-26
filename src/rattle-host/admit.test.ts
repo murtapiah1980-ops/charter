@@ -114,6 +114,7 @@ const SAME: Record<string, (now: number) => Promise<Sent>> = {
   'a query': (now) => post(now, A, { path: `${WAKE}?a=1&b=%20` }),
   'charset=utf-8': (now) => post(now, A, { type: ['content-type: Application/JSON; Charset=UTF-8'] }),
   'charset=utf-8 with no space': (now) => post(now, A, { type: ['Content-Type: application/json;charset=utf-8'] }),
+  'charset=utf-8 in quotes': (now) => post(now, A, { type: ['Content-Type: application/json; charset="utf-8"'] }),
   'headers in capitals, with space': (now) => post(now, A, { change: (sig, ts) => [`X-CHARTER-DOOR-SIG:  ${sig} \t`, `X-CHARTER-DOOR-TS:${ts}`] }),
   'a time with zeros before it': (now) => post(now, A, { change: (sig, ts) => both([sig, `00000000000000000000000000${ts}`]) }),
   'a GET with no body': (now) => get(now),
@@ -185,6 +186,7 @@ const DIFFERENT: Record<string, { why: string; theirs: 'yes' | number; ours: num
   ['Express reads other charsets and parameters', 400, [
     ['charset=utf-16le', 'yes', (now) => post(now, wide, { type: [`${JSON_TYPE}; charset=utf-16le`] })],
     ['charset=latin1', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset=latin1`] })],
+    ['charset=latin1 in quotes', 415, (now) => post(now, A, { type: [`${JSON_TYPE}; charset="latin1"`] })],
     ['another parameter', 'yes', (now) => post(now, A, { type: [`${JSON_TYPE}; a=b`] })],
   ]],
   ['Express reads an empty body as {}', 400, [
@@ -238,7 +240,7 @@ test('the same requests to both hosts', { skip }, async (t) => {
     judge(name, their, judged[i]!);
     if (isYes(judged[i]!)) let_in++;
   }
-  assert.equal(let_in, 18, 'the first 16 of SAME, and 60,000 ms either side');
+  assert.equal(let_in, 19, 'the first 17 of SAME, and 60,000 ms either side');
 
   // Then the same through both hosts. One that is let in finds no lease.
   const { theirs, ours } = await startHosts(t);
