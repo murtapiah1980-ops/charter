@@ -75,9 +75,10 @@ test('the same 300 requests give the same lines in both logs', { skip }, async (
   const agent = (length: number): string => Array.from({ length }, () => String.fromCharCode(pick([() => 0x21 + below(0x5e), () => 0x20, () => 0x09, () => 0x80 + below(0x80)])())).join('');
   const paths = [
     () => pick(['/', '/robots.txt', '/agents', '/agents.html', '/llms.txt', '/fonts', '/nothing', '//a//b', '/v1/rattle-checks', '/%zz', '/%ff', '/a%2fb', '/"quoted"', '/back\\slash']),
-    () => `/v1/leases/${pick([ID, encoded(ID), hex(31), hex(32), hex(48), `${hex(32)}g`, ID.toUpperCase(), encoded(hex(40)), `${ID}%2f`])}${pick(['', '/', '/ticks', '/output/2'])}`,
-    // The API answers 400 where a segment of its own can't be decoded.
-    () => `/x/${pick([`${ID}%zz`, `%zz${ID}`, `${ID}%ff`])}`,
+    () => `/v1/leases/${pick([ID, encoded(ID), hex(31), hex(32), hex(48), `${hex(32)}g`, encoded(hex(40)), `${ID}%2f`])}${pick(['', '/', '/ticks', '/output/2'])}`,
+    // The API answers 400 where a segment of its own can't be decoded. An id that is spelled in another way still is not here: Caddy sends nothing of the API to this
+    // program (caddy.test.ts), and what the door hides of those is the door's own rule.
+    () => `/x/${pick([`${hex(31)}%zz`, `%zz${hex(31)}`, `${hex(31)}%ff`])}`,
     // Cut after an id was taken out, and not before.
     () => `/${'x'.repeat(150 + below(60))}/${pick([ID, encoded(ID), hex(300)])}/${'y'.repeat(below(60))}`,
   ];
