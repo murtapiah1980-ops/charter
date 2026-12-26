@@ -85,13 +85,13 @@ Ships in one pull request with Task 2, from a branch `fix/door-before-stage-4` c
 - `DoorDeps.lateSettle?: (q: LateQuestion) => Promise<LateAnswer>`. Without it the door does as today.
 - `seller.ts`: `export function usdcArrival(chain: UsdcLogs, payTo: string): (from: string, nonce: string, value: bigint) => Promise<Arrival>`, where `UsdcLogs` is the small part of a viem client that it reads by, so that a test can stand in for it.
 
-What `usdcArrival` says, from the logs of `BASE_USDC` over the blocks from 300 before the question began to the latest:
+What `usdcArrival` says:
 
-- `arrived`: an `AuthorizationUsed` log of this `from` and nonce, and the log directly after it in the same transaction is a `Transfer` from `from` to `payTo` of exactly `value`.
-- `gone`: the nonce was used or cancelled (`AuthorizationCanceled`) in any other way.
-- `none`: neither log is there.
+- `none`: `authorizationState(from, nonce)` of `BASE_USDC` is false at the latest block.
+- `arrived`: it is true, and in the block where it turned true there is an `AuthorizationUsed` log of this `from` and nonce, and the log directly after it in the same transaction is a `Transfer` from `from` to `payTo` of exactly `value`.
+- `gone`: it is true, and anything else: the nonce was cancelled, or used for another payment, or was used already 600 blocks before.
 
-That a nonce is used says nothing by itself of where the money went, so `authorizationState` is not asked.
+**It does not use `eth_getLogs`:** the door's default endpoint, `https://mainnet.base.org`, refuses that call (429 at each of more than ten tries from two addresses, 2026-12-26). It answers `eth_call` at a block up to 600 back, and `eth_getBlockReceipts` (both tried the same day). So: read the latest block's number, ask the state at that block, and if it is true, find by halving the first of the last 600 blocks at which it is true, then read that block's receipts. Each read names its block by number. A used nonce by itself says nothing of where the money went, so it alone never gives `arrived`.
 
 Rules: an `exact` payment is asked about at once and then every 5 seconds. `arrived` gives `paid` with its `tx`, and `gone` gives `not_paid`, both at once. `none` gives `not_paid` only when it was read at least 30 seconds after `validBefore`. Reads that fail are tried again. **Every question ends 10 minutes after it began,** with `unknown` if nothing else came, whatever `validBefore` says. A voucher or deposit is `paid` when the channel's record has been charged at least `maxClaimable`, else `not_paid`, asked once.
 
@@ -101,7 +101,7 @@ Rules: an `exact` payment is asked about at once and then every 5 seconds. `arri
   - `gone: not_paid at once`.
   - `none: not_paid, and no earlier than 30 seconds after validBefore`.
   - `reads that throw are tried again`; `no read answers for 10 minutes: unknown`; `a validBefore years away: unknown after 10 minutes`.
-  - `usdcArrival` in `src/x402/seller.test.ts`: the right pair of logs is `arrived`; a cancelled nonce, a transfer to another address, one of another value, one by another payer, a right transfer that is not directly after, and a right one in another transaction are each `gone`; no log is `none`; another nonce of the same payer is `none`.
+  - `usdcArrival` in `src/x402/seller.test.ts`: the right pair of logs is `arrived`; a cancelled nonce, a transfer to another address, one of another value, one by another payer, a right transfer that is not directly after, a right one in another transaction, and a nonce used before the 600 blocks are each `gone`; an unused nonce is `none`, after one state read; the block is found when it is the first, the last and any one between; a read that fails, or a block without the log that its state promises, rejects; and never `eth_getLogs`.
   - `a channel charged up to maxClaimable is paid; one below it, or with no record, is not_paid`.
 - [ ] **Step 2: Write the failing tests** in `server.test.ts`, with the stub gate's `settle` throwing `facilitator_timeout` and a `lateSettle` that the test answers:
   - `paid: the hour is booked, no loss is, and the lease is not stopped`: `ticksPaidByRenter` 1, `losses` 0n, the tx is in `tick-txs.jsonl`, and tick 1 is accepted.
