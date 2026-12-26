@@ -2,7 +2,7 @@
 # Measures the memory of `charter-door pages` in a container as it has in service, with clients who read nothing, are slow to ask, or ask very often. On the Rattle server, from a copy of the repo
 # with rattle/bin and web/dist (scripts/build-web.mjs). It takes about a minute and a half, and what it says is in rattle/README.md, "charter-door".
 #
-#   src/rattle-door/memory.sh <stalled|slow|busy> <file, such as /allow.js> <clients at once> [rounds, or 3]
+#   src/rattle-door/memory.sh <stalled|slow|busy|redirect> <file, such as /allow.js, or a folder for redirect> <clients at once> [rounds, or 3]
 #
 # MEM is the limit, or 64m, and PROGRAM another program than that of rattle/bin.
 set -euo pipefail

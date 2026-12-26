@@ -1,9 +1,10 @@
 // The clients of memory.sh: `rounds` times so many at once, 35 seconds apart, while those before are still open. `stalled` ones ask for a file and read nothing.
-// `slow` ones send a byte of a head every second. `busy` ones ask 990 times for the file, each time
-// with another head, and stay. Each head is nearly as long as may be, in many small headers, and those of the busy ones have any length up to that. Beside them it asks for a small page every quarter of a second, each time on a connection of its own and, like Caddy with
-// two doors, again when it gets no answer. It ends with how long that took.
+// `slow` ones send a byte of a head every second. `busy` ones ask 990 times for the file, each time with another head, and stay. Each head is nearly as long as may be, in many small
+// headers, and those of the busy ones have any length up to that. `redirect` ones do as the busy ones, but ask for a folder with a query of 16,000 characters that the answer escapes twice:
+// for them the file is that folder, such as /fonts. Beside them it asks for a small page every quarter of a second, each time on a connection of its own and, like Caddy with two doors,
+// again when it gets no answer. It ends with how long that took.
 //
-//     node memory-clients.mjs <port> <stalled|slow|busy> <file> <count> <rounds>
+//     node memory-clients.mjs <port> <stalled|slow|busy|redirect> <file> <count> <rounds>
 import { connect } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -34,8 +35,9 @@ const some = () => {
   }
   return `GET ${file} HTTP/1.1\r\nHost: a\r\n${text}\r\n`;
 };
+const redirect = () => `GET ${file}?${(Math.random() < 0.5 ? '"' : '&').repeat(16_000)} HTTP/1.1\r\nHost: a\r\n\r\n`;
 /** Asks again and again, and reads what comes. */
-const busy = async () => {
+const busy = async (head) => {
   const socket = connect(port, '127.0.0.1');
   socket.on('error', () => {});
   socket.on('connect', () => { open++; });
@@ -45,7 +47,7 @@ const busy = async () => {
   all.push(socket);
   for (let i = 0; i < 990 && !socket.destroyed; i++) {
     while (socket.writableLength > 65_536 && !socket.destroyed) await sleep(20);
-    socket.write(some());
+    socket.write(head());
     await new Promise((resolve) => {
       const timer = setTimeout(resolve, 5_000);
       wake = () => { clearTimeout(timer); resolve(); };
@@ -71,7 +73,7 @@ let answered = 0;
 const slowly = setInterval(() => { if (kind === 'slow') for (const socket of all) if (!socket.destroyed) socket.write('a'); }, 1_000);
 for (let round = 1; round <= rounds; round++) {
   for (let i = 0; i < count; i++) {
-    if (kind === 'busy') { void busy(); continue; }
+    if (kind === 'busy' || kind === 'redirect') { void busy(kind === 'busy' ? some : redirect); continue; }
     const socket = connect({ port, host: '127.0.0.1', onread: { buffer: Buffer.alloc(1), callback: () => { answered++; return false; } } });
     socket.on('error', () => {});
     socket.on('connect', () => { open++; });

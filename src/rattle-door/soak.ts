@@ -11,10 +11,10 @@ import { seeded } from '../door/test-core.js';
  *     node --import tsx soak.ts <port> <folder of the website> <folder of the log> <folder of the program's cgroup> <minutes> [seed]
  *
  * `CLIENTS` clients ask without an end, each at a constant rate. Nine requests in ten are right, and status and body are compared with the file, byte for byte. The tenth is one that nobody
- * should send, on a connection of its own: a head that is no head, is too long or never ends, a client that reads nothing, or leaves in the middle, a body, a method that is not there.
+ * should send, on a connection of its own: a head that is no head, is too long or never ends, a folder with a long query that its answer escapes twice, a client that reads nothing, or leaves in the middle, a body, a method that is not there.
  * `KINDS` picks some of those. At most `MOST_SLOW` of those are slow at once, so that there is a place for the others.
  *
- * It ends with 1 if an answer was wrong, if a line of the log is not whole, if the program was killed or has threads or files left at the end, or by the rule for memory: the highest of the last third of the time is
+ * It ends with 1 if an answer was wrong, if a line of the log's two files at the end is not whole (those before are gone by then), if the program was killed or has threads or files left at the end, or by the rule for memory: the highest of the last third of the time is
  * at most 10% above the highest of the middle third. Memory is that of the container without its cache of files, which Linux takes back when it needs it.
  */
 const [port, site, log, group, minutes] = [Number(process.argv[2]), process.argv[3]!, process.argv[4]!, process.argv[5]!, Number(process.argv[6])];
@@ -29,7 +29,7 @@ const MOST_SLOW = 60;
 const REQUESTS = 1000;
 const LIMIT_MS = 20_000;
 
-const KINDS = ['reader', 'head', 'noise', 'long', 'leaves', 'cut', 'body', 'method', 'fat'];
+const KINDS = ['reader', 'head', 'noise', 'long', 'leaves', 'cut', 'body', 'method', 'fat', 'redirect'];
 /** One in eight of the hostile is slow, in one of the two first ways. */
 const kinds = process.env.KINDS === undefined ? KINDS : process.env.KINDS.split(',').filter((it) => KINDS.includes(it));
 const [slowKinds, quickKinds] = [kinds.filter((it) => it === 'reader' || it === 'head'), kinds.filter((it) => it !== 'reader' && it !== 'head')];
@@ -70,7 +70,7 @@ class Client {
     });
   }
   /** One answer, or undefined if the connection ended or was silent before it was whole. */
-  async answer(isHead: boolean): Promise<{ status: number; body: Buffer } | undefined> {
+  async answer(isHead: boolean): Promise<{ status: number; head: string; body: Buffer } | undefined> {
     const end = Date.now() + LIMIT_MS;
     let need = Infinity;
     for (;;) {
@@ -85,7 +85,7 @@ class Client {
           if (all.length >= need) {
             this.got = all.length > need ? [all.subarray(need)] : [];
             this.length = all.length - need;
-            return { status, body: all.subarray(at + 4, need) };
+            return { status, head: `${head}\r\n`, body: all.subarray(at + 4, need) };
           }
         }
       }
@@ -155,7 +155,13 @@ async function hostile(): Promise<void> {
   else if (kind === 'long') await refused(`GET / HTTP/1.1\r\nHost: a.example\r\nX: ${'a'.repeat(17_000 + below(50_000))}\r\n\r\n`, 400);
   else if (kind === 'method') await refused(`BREW /${'b'.repeat(below(8000))} HTTP/1.1\r\nHost: a.example\r\n\r\n`, 404);
   else if (kind === 'fat') await refused(`GET /robots.txt HTTP/1.1\r\nHost: a.example\r\n${'a: b\r\n'.repeat(990)}\r\n`, 200);
-  else if (kind === 'body') await refused(`POST /v1/rent HTTP/1.1\r\nHost: a.example\r\nContent-Length: 100000\r\n\r\n${'x'.repeat(below(100_000))}`, 404);
+  else if (kind === 'redirect') {
+    const [by, escaped, shown] = pick([['"', '%22', '%22'], ['&', '&', '&amp;']]);
+    const count = 1 + below(16_000);
+    client.socket.write(`GET /fonts?${by!.repeat(count)} HTTP/1.1\r\nHost: a.example\r\n\r\n`);
+    const got = await client.answer(false);
+    if (got && (got.status !== 301 || !got.head.includes(`\r\nLocation: /fonts/?${escaped!.repeat(count)}\r\n`) || !got.body.toString('latin1').includes(`>Redirecting to /fonts/?${shown!.repeat(count)}</pre>`))) bad(`redirect: ${got.status} with ${got.body.length} bytes for ${count} of ${by}`);
+  } else if (kind === 'body') await refused(`POST /v1/rent HTTP/1.1\r\nHost: a.example\r\nContent-Length: 100000\r\n\r\n${'x'.repeat(below(100_000))}`, 404);
   else if (kind === 'cut') {
     client.socket.write(it.text.slice(0, below(it.text.length)));
     await sleep(below(20));
@@ -261,5 +267,5 @@ for (const name of readdirSync(log)) {
     try { JSON.parse(line); } catch { reasons.push(`a line of ${name} is not whole: ${line.slice(0, 200)}`); }
   }
 }
-console.log(JSON.stringify({ ended: new Date().toISOString(), passed: reasons.length === 0, reasons, wrong: did.wrong ?? 0, ...did, thirds, peak: Math.round(Number(readFileSync(join(group, 'memory.peak'), 'utf8')) / 1024), after: at, logLines: lines, logFiles: readdirSync(log) }));
+console.log(JSON.stringify({ ended: new Date().toISOString(), passed: reasons.length === 0, reasons, wrong: did.wrong ?? 0, 'no answer': did['no answer'] ?? 0, ...did, thirds, peak: Math.round(Number(readFileSync(join(group, 'memory.peak'), 'utf8')) / 1024), after: at, logLines: lines, logFiles: readdirSync(log) }));
 process.exit(reasons.length === 0 ? 0 : 1);
