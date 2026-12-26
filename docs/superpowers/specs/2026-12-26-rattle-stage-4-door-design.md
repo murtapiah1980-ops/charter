@@ -134,7 +134,8 @@ If step 6 fails, the door books a loss and stops the lease, as today. Two cases 
   start looks at what was left open. If the payment went through, the hour is booked. If not, the price counts as the door's own spending for that day, and
   the renter is neither blocked nor stopped.
 - **The facilitator settled, and its answer was lost.** Today that counts as a loss and the lease stops, though the renter has paid. The door will first
-  ask: for `exact`, Base says whether that authorization was used, and for a channel, its record and the facilitator do. This goes into
+  ask: for `exact`, Base says whether the USDC of this payment reached the door's address, and for a channel, its record says whether it was charged. After 10 minutes
+  without an answer it is a loss, as today. This goes into
   the TypeScript door first, as a change of its own in step 1, so both doors do the same.
 
 The door reaches the facilitator's and the host's answers through Caddy, so step 5 also depends on "Calls to hosts" below. `POST /v1/rent` is an open and

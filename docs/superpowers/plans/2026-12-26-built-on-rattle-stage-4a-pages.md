@@ -77,22 +77,34 @@ Ships in one pull request with Task 2, from a branch `fix/door-before-stage-4` c
 **Files:** Create `src/door/late-settle.ts`, `src/door/late-settle.test.ts`. Modify `src/door/server.ts` (`booked`, `tickGuard`, `DoorDeps`), `src/door/main.ts`, `src/x402/seller.ts` (the USDC read), `docs/ops.md`. Test also in `src/door/server.test.ts`.
 
 **Interfaces:**
-- `export interface LateQuestion { payment: PaymentId; validBefore: number }`
+- `export interface LateQuestion { payment: PaymentId; validBefore: number; value: bigint }`: `value` is the amount that the authorization signs, read from the payment header; 0n for a channel.
 - `export type Went = 'paid' | 'not_paid' | 'unknown'`
-- `export function lateSettle(d: { used: (from: string, nonce: string) => Promise<boolean>; charged: (channelId: string) => Promise<bigint | undefined>; now: () => number; wait: (ms: number) => Promise<void> }): (q: LateQuestion) => Promise<Went>`
-- `DoorDeps.lateSettle?: (q: LateQuestion) => Promise<Went>`. Without it the door does as today.
-- `seller.ts`: `export function usdcAuthorizationUsed(read: ReadContract): (from: string, nonce: string) => Promise<boolean>`, which calls `authorizationState(address,bytes32)` of `BASE_USDC`.
+- `export interface LateAnswer { went: Went; tx?: string }`: `tx` is the transaction, for an `exact` payment that arrived.
+- `export type Arrival = { state: 'arrived'; tx: string } | { state: 'gone' } | { state: 'none' }`
+- `export function lateSettle(d: { arrived: (from: string, nonce: string, value: bigint) => Promise<Arrival>; charged: (channelId: string) => Promise<bigint | undefined>; now: () => number; wait: (ms: number) => Promise<void> }): (q: LateQuestion) => Promise<LateAnswer>`
+- `DoorDeps.lateSettle?: (q: LateQuestion) => Promise<LateAnswer>`. Without it the door does as today.
+- `seller.ts`: `export function usdcArrival(chain: UsdcLogs, payTo: string): (from: string, nonce: string, value: bigint) => Promise<Arrival>`, where `UsdcLogs` is the small part of a viem client that it reads by, so that a test can stand in for it.
 
-Rules: an `exact` payment is asked about at once and then every 5 seconds. `used` gives `paid`. It is `not_paid` only when a read made at least 30 seconds after `validBefore` says it is not used. Reads that fail are tried again, and after 10 minutes without one that answers it is `unknown`. A voucher or deposit is `paid` when the channel's record has been charged at least `maxClaimable`, else `not_paid`, asked once.
+What `usdcArrival` says, from the logs of `BASE_USDC` over the blocks from 300 before the question began to the latest:
+
+- `arrived`: an `AuthorizationUsed` log of this `from` and nonce, and the log directly after it in the same transaction is a `Transfer` from `from` to `payTo` of exactly `value`.
+- `gone`: the nonce was used or cancelled (`AuthorizationCanceled`) in any other way.
+- `none`: neither log is there.
+
+That a nonce is used says nothing by itself of where the money went, so `authorizationState` is not asked.
+
+Rules: an `exact` payment is asked about at once and then every 5 seconds. `arrived` gives `paid` with its `tx`, and `gone` gives `not_paid`, both at once. `none` gives `not_paid` only when it was read at least 30 seconds after `validBefore`. Reads that fail are tried again. **Every question ends 10 minutes after it began,** with `unknown` if nothing else came, whatever `validBefore` says. A voucher or deposit is `paid` when the channel's record has been charged at least `maxClaimable`, else `not_paid`, asked once.
 
 - [ ] **Step 1: Write the failing tests** in `late-settle.test.ts`, with a clock of their own:
-  - `used on the first read: paid, after one read`.
-  - `used on the third read: paid, 10 seconds later`. (Review Focus 2)
-  - `never used: not_paid, and no earlier than 30 seconds after validBefore`.
-  - `reads that throw are tried again`; `no read answers for 10 minutes: unknown`.
+  - `arrived on the first read: paid with its tx, after one read`.
+  - `arrived on the third read: paid, 10 seconds later`. (Review Focus 2)
+  - `gone: not_paid at once`.
+  - `none: not_paid, and no earlier than 30 seconds after validBefore`.
+  - `reads that throw are tried again`; `no read answers for 10 minutes: unknown`; `a validBefore years away: unknown after 10 minutes`.
+  - `usdcArrival` in `src/x402/seller.test.ts`: the right pair of logs is `arrived`; a cancelled nonce, a transfer to another address, one of another value, one by another payer, a right transfer that is not directly after, and a right one in another transaction are each `gone`; no log is `none`; another nonce of the same payer is `none`.
   - `a channel charged up to maxClaimable is paid; one below it, or with no record, is not_paid`.
 - [ ] **Step 2: Write the failing tests** in `server.test.ts`, with the stub gate's `settle` throwing `facilitator_timeout` and a `lateSettle` that the test answers:
-  - `paid: the hour is booked, no loss is, and the lease is not stopped`: `ticksPaidByRenter` 1, `losses` 0n, and tick 1 is accepted.
+  - `paid: the hour is booked, no loss is, and the lease is not stopped`: `ticksPaidByRenter` 1, `losses` 0n, the tx is in `tick-txs.jsonl`, and tick 1 is accepted.
   - `not_paid: a loss of kind settle_failed_transient, and the lease is stopped`, as today.
   - `unknown: the same as not_paid, and an error is logged with the words "payment undecided"`.
   - `while undecided, a tick for that lease is 503 retry_later, and one for another lease is served`.
