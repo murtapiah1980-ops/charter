@@ -200,7 +200,9 @@ grep -nE '^\((charter_|charter\))|^(rent\.)?charterhome' Caddyfile.new
 diff Caddyfile Caddyfile.new
 ```
 
-Then load it. Only `reloaded` at the end is good; if a step fails, the ones after it are not done:
+Then load it.
+
+**Load `Caddyfile.new`.** The same for a change and for going back. If a step fails, the ones after it are not done, and only `reloaded` at the end is good:
 
 ```sh
 docker cp Caddyfile.new deploy-caddy-1:/tmp/Caddyfile &&
@@ -208,6 +210,8 @@ docker cp Caddyfile.new deploy-caddy-1:/tmp/Caddyfile &&
   cat Caddyfile.new > Caddyfile &&
   docker exec deploy-caddy-1 caddy reload --config /tmp/Caddyfile && echo reloaded
 ```
+
+If `validate` says no, nothing has changed: correct `Caddyfile.new`. If it says `Valid configuration` and there is no `reloaded` at the end, the live file is the new one and Caddy still runs the old configuration, so its next start would take the new one: go back, as below.
 
 Then see that the file, the one in the mount and the one that was loaded are the same. No output is good:
 
@@ -219,18 +223,17 @@ docker exec deploy-caddy-1 cat /tmp/Caddyfile | cmp - Caddyfile
 
 If only the mount differs, the file was once replaced and not written into. What runs is right all the same, as the reload took the copy in `/tmp`, and the next start of the container mounts the file that is there now.
 
-**Back**, with the name from above in the first line. Each step is needed: a reload without the new `docker cp` loads the file that is still in `/tmp`, and says that it went well.
+**Back**, with the name from above. A backup is a copy to load like any other, not one to write over the live file:
 
 ```sh
 cd /opt/toon-relay/deploy
 BEFORE=Caddyfile.bak-...-pages
-[ -s "$BEFORE" ] && cat "$BEFORE" > Caddyfile &&
-  docker cp Caddyfile deploy-caddy-1:/tmp/Caddyfile &&
-  docker exec deploy-caddy-1 caddy validate --config /tmp/Caddyfile &&
-  docker exec deploy-caddy-1 caddy reload --config /tmp/Caddyfile && echo reloaded
+rm -f Caddyfile.new
+[ -s "$BEFORE" ] && cp -p "$BEFORE" Caddyfile.new && diff Caddyfile Caddyfile.new
 ```
 
-And the three commands that compare, again.
+With no output at all, the name is wrong or the two are the same. Only Charter's part may differ. If anything else does, another site was changed since, and the whole backup would undo that: `cp -p Caddyfile Caddyfile.new` instead, and put only Charter's part of `$BEFORE` in the place of the one in it.
+Then "Load `Caddyfile.new`" and the three commands that compare, as above. A reload without the `docker cp` of that block loads the file that is still in `/tmp`, and says that it went well.
 
 ## Daily spend (headroom retired)
 

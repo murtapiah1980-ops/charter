@@ -98,7 +98,7 @@ docker tag charter-hermes:pre-1116 charter-hermes:latest
 
 A home created meanwhile keeps running on the image it was created from until its next re-create. The
 door: `rm -rf /opt/charter && mv /opt/charter.bak-20261116-preopenhuman /opt/charter`, then the same
-`compose up -d --build charter-door`.
+`compose up -d --build charter-door`, and `charter-pages` with it, if it runs (docs/ops.md, "The pages in Rattle").
 
 ## Not covered
 
