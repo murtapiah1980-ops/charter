@@ -1,8 +1,9 @@
-# Append to /opt/toon-relay/deploy/Caddyfile. It is a read-only single-file
-# bind mount: back it up, write in place (cat new > Caddyfile, never sed -i),
-# then docker cp it to deploy-caddy-1:/tmp/Caddyfile and
-# caddy reload --config /tmp/Caddyfile. The door is on relay_deploy_net, and so
-# is charter-pages. This file works with charter-pages stopped or not there.
+# Charter's part of /opt/toon-relay/deploy/Caddyfile, where other sites are too.
+# That file is a read-only single-file bind mount of deploy-caddy-1: never mv or
+# sed -i it, and write into it only what caddy validate has passed. The commands,
+# also for going back: docs/ops.md, "Caddy on the box". It needs Caddy 2.8 or
+# later. The door is on relay_deploy_net, and so is charter-pages. This file
+# works with charter-pages stopped or not there.
 #
 # Four names, one site. charterhome.dev is the canonical address: its / is the
 # landing page (the door's /home), every other path is the door. The storefront
