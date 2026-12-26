@@ -96,11 +96,14 @@ pub fn is_get(request: &Request) -> bool {
     request.method.as_str() == "GET" || request.method.as_str() == "HEAD"
 }
 
-/// `application/json`, and no parameter but `charset=utf-8`.
+/// `application/json`, and no parameter but `charset=utf-8`, whose value may be quoted, as a parameter value may be.
 fn is_json(kind: &[u8]) -> bool {
     match cut(kind, b';') {
         None => is_called(kind, b"application/json"),
-        Some((kind, parameter)) => is_called(trim(kind), b"application/json") && is_called(trim(parameter), b"charset=utf-8"),
+        Some((kind, parameter)) => {
+            is_called(trim(kind), b"application/json")
+                && (is_called(trim(parameter), b"charset=utf-8") || is_called(trim(parameter), b"charset=\"utf-8\""))
+        }
     }
 }
 
