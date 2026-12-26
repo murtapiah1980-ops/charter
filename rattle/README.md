@@ -1039,14 +1039,16 @@ So the tests show that the code keeps the shorter times. Of the longer ones only
 **Memory.** No answer copies a file: it is sent from where it is. Linux keeps what was sent and not taken, and that counts as memory of the container, so the program has it keep no more than 128 KiB for a
 connection. A connection has its place until its client took what was sent. One who does not is reset, so that nothing is left of it.
 
-The buffers for all connections are made at the start, and one head is taken apart at a time. So a connection holds nothing else while its client is waited for. Before that, 64 clients who asked very often with
+The buffers for all connections are made at the start, 68 KiB for each, and none of them grows: an answer with more than 20 KiB beside its file is sent in parts. Only the 301 for a folder can have that. It repeats the target
+twice, escaped, so it may have about 98 KB. One head is taken apart at a time. So a connection holds nothing else while its client is waited for. Before that, 64 clients who asked very often with
 heads of many lengths had the program killed for its memory. `src/rattle-door/memory.sh` measures it in a container of 1 CPU and 64 MiB, which are 65,536 kB, with clients whose heads are nearly as long as may be:
 
 | 500 clients at once, of whom 128 get a place | Highest of the container | A page beside them |
 |---|---|---|
-| Ask for the largest file and read nothing | 37,092 kB, of it 22,488 for the connections | Refused until they are cut off after 30 s, then after 1 ms |
-| Never end their head | 14,488 kB | Refused until they are cut off after 10 s, then after 1 ms |
-| Ask again and again, with heads of any length | 37,248 kB, of it some for the file of the log | Refused until one of them has had its 1,000 answers, then after 108 ms |
+| Ask for the largest file and read nothing | 36,784 kB, of it 22,368 for the connections | Refused until they are cut off after 30 s, then after 1 ms |
+| Never end their head | 13,688 kB | Refused until they are cut off after 10 s, then after 1 ms |
+| Ask again and again, with heads of any length | 36,740 kB, of it some for the file of the log | Refused until one of them has had its 1,000 answers, then after 138 ms |
+| Ask again and again for a folder, with the longest target | 30,312 kB | The same, then after 176 ms |
 
 **More than 128 were not possible.** With places for 640, the 500 who read nothing took 132,936 kB, and 70,400 with an eighth of the room that Linux may keep for each. So whoever has every place keeps others out until
 the times above are over, and their requests go to the other door.
@@ -1060,11 +1062,12 @@ in lower case, and nothing else once it is decoded, is `:id`.
 - `v` is 10 hex digits of the HMAC of the address, which is the last one in `X-Forwarded-For`, or that of the connection if there is none. The secret is 32 bytes of `/dev/urandom`, only in memory, and another each
   day of UTC and at each start. If it can't be read, a line has no `v`. The other door has a secret of its own, so **a code of one log can't be matched with one of the other.**
 - **Lines can be lost.** No answer waits for the disk: one thread writes, and when 500 lines or 256 KiB wait for it, the next is dropped. So is a line that can't be written, as on a full disk. How many is written to the
-  standard error, at most once a minute, with the next line that is written or fails. Nothing is synced, and the lines that wait when the program is stopped are gone.
+  standard error, at most once a minute, with the next line that is written or fails. Nothing is synced, and the lines that wait when the program is stopped are gone. If the file ends in a part of a line, as after such a stop, it is cut
+  back to its last whole line before the next is written. At most its last 256 KiB are read for that; if they have no line feed, it gets one.
 - There is no line for a head that can't be read, which is a 400, for a connection that is refused a place, or for an answer that its client did not take.
 
 **What is only tested** (`src/rattle-door/reqlog.test.ts`): that 301 requests give the same lines in both logs, but for the time, `ms` and `v`; that 3,000 random referrers have the host that `URL` gives; what `v` is; the change of files;
-and that answers stay the same with a full disk, a folder that can't be written, and a disk that never answers. The lines differ here:
+the end of a torn file; and that answers stay the same with a full disk, a folder that can't be written, and a disk that never answers. The lines differ here:
 
 | | TypeScript | Here |
 |---|---|---|
@@ -1078,8 +1081,10 @@ and that answers stay the same with a full disk, a folder that can't be written,
 
 `src/rattle-door/visitors.test.ts` has 500 slow connections at once: the program never has more than 128 of them, a page comes within 2 seconds of the end of their time, and threads and open files are then as many
 as before. `src/rattle-door/soak.sh` is a longer run, in the container of 1 CPU and 64 MiB, with 640 requests a second of which one in ten is hostile (`soak.ts` lists them). It fails on one
-wrong answer, on a broken line of the log, on a thread or file that is left, and if the highest memory of the last third of the time is more than 10% above that of the middle third. 20 minutes of it on 26 December 2026: 691,051 right
-requests and 76,949 hostile ones, 0 wrong. The highest of each third was 22,452, 22,848 and 23,240 kB, and of single moments 35,192 kB.
+wrong answer, on a broken line in the two files of the log that are there at the end (those before are gone by then), on a thread or file that is left, and if the highest memory of the last third of the time is more than 10% above that of the middle third. 20 minutes of it on 26 December 2026: 691,051 right
+requests and 76,949 hostile ones, 0 wrong, and none without an answer. The highest of each third was 22,452, 22,848 and 23,240 kB, and of single moments 35,192 kB. That was the program
+before a redirect was sent in parts. With it, and with such redirects among the hostile, 5 minutes on the same day: 172,994 right requests and 19,005 hostile ones, 0 wrong and none without an answer; thirds of 21,764, 22,352 and
+23,672 kB, and 37,168 kB at most.
 
 ### Where the pages differ
 

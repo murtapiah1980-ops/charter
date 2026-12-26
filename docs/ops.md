@@ -81,7 +81,8 @@ IP, the query string or the body. Past 5 MiB the file rolls to `requests.jsonl.1
 that `CHARTER_PAGES_LOG_DIR` names. Whoever answered a request has its line, so read both.
 
 - **Lines of `requests-pages.jsonl` can be missing.** Under more load than the disk takes, or on a full disk, it drops lines rather than wait. It says how many in its own output:
-  `charter-door pages: 12 lines of the request log were dropped`.
+  `charter-door pages: 12 lines of the request log were dropped`. If the folder can't be written, it drops every line, and says so in the same way. The lines that wait when the program is stopped, at most 500 and as
+  many on their way to the disk, are lost without a word, so each deploy may lose some.
 - **A visitor's code, `v`, can't be matched between the two logs.** Each program makes it with a secret of its own, which is another each day and after each start. So one visitor has one code in each, and to count
   the visitors of both together counts most of them twice.
 
