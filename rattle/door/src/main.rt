@@ -14,9 +14,13 @@
 //! It exits with 1 when one is wrong or missing, when the environment has any other name that starts with `CHARTER_`, when a file can't be read, or when it can't
 //! listen, and says which.
 //!
+//!     charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate>
+//!
+//! The same with other limits (`LIMITS`), so that a test need not wait. Each has to be at least as strict as the real one, and the address one of this machine, or it exits with 1.
+//!
 //!     charter-door health <port>
 //!
-//! Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, and with 1 if not.
+//! Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, and with 1 if not. So also when every connection is taken.
 //!
 //! It exits with 2 for any other arguments. No contract speaks of any of this.
 
@@ -46,9 +50,9 @@ mod sha1;
 
 use base::framed::{ERRORS, OUTPUT, write_all};
 use base::http::client::{To, call};
-use serving::Site;
+use serving::{Limits, Site};
 
-const USAGE: &str = "usage: charter-door pages | charter-door health <port>\n";
+const USAGE: &str = "usage: charter-door pages [--test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate>] | charter-door health <port>\n";
 
 const ADDRESS: &str = "CHARTER_PAGES_ADDRESS";
 const FOLDER: &str = "CHARTER_PAGES_DIR";
@@ -57,11 +61,16 @@ const RATTLE_PAGE: &str = "CHARTER_RATTLE_PAGE";
 /// Every setting. Any other name that starts with `CHARTER_` is refused: it may be one with a slip in it, or that of a key, which has no place here.
 const KNOWN: [&str; 5] = [ADDRESS, FOLDER, RATTLE_PAGE, "CHARTER_REQUEST_LOG", "CHARTER_PAGES_LOG_DIR"];
 
+/// Those of `Limits::usual` of base/http/server.rt. Caddy keeps a connection for 2 minutes, so that it is the one to close. Of an answer the client has to take something every
+/// 30 seconds, and 8 KiB a second on average, with 30 seconds more for pauses.
+const LIMITS: Limits = Limits { connections: 128, requests: 1000, head_ms: 10000, idle_ms: 125000, taken_ms: 30000, least_rate: 8192 };
+
 const HEALTH_MS: u64 = 3000;
 
 #[derive(Drop)]
 enum Command {
-    Pages,
+    /// With limits for a test, or without.
+    Pages(Option<Limits>),
     Health(u16),
 }
 
@@ -71,7 +80,19 @@ fn read_arguments() -> Option<Command> {
     let _ = arguments.next_bytes()?;
     let name = arguments.next_bytes()?;
     let command = if name == b"pages" {
-        Command::Pages
+        match arguments.next_bytes() {
+            None => Command::Pages(None),
+            Some(option) if option == b"--test-limits" => {
+                let connections = number(arguments.next_bytes()?)?;
+                let requests = number(arguments.next_bytes()?)?;
+                let head_ms = number(arguments.next_bytes()?)?;
+                let idle_ms = number(arguments.next_bytes()?)?;
+                let taken_ms = number(arguments.next_bytes()?)?;
+                let least_rate = number(arguments.next_bytes()?)?;
+                Command::Pages(Some(Limits { connections: usize::try_from(connections).ok()?, requests, head_ms, idle_ms, taken_ms, least_rate }))
+            }
+            Some(_) => return None,
+        }
     } else if name == b"health" {
         let Ok(port) = str::from_utf8(arguments.next_bytes()?) else { return None; };
         Command::Health(port.parse::<u16>().ok()?)
@@ -79,6 +100,20 @@ fn read_arguments() -> Option<Command> {
         return None;
     };
     if arguments.next_bytes().is_some() { None } else { Some(command) }
+}
+
+fn number(argument: &[u8]) -> Option<u64> {
+    str::from_utf8(argument).ok()?.parse::<u64>().ok()
+}
+
+/// Whether none of these lets a client have more than the real ones do.
+fn is_as_strict(it: Limits) -> bool {
+    it.connections <= LIMITS.connections
+        && it.requests <= LIMITS.requests
+        && it.head_ms <= LIMITS.head_ms
+        && it.idle_ms <= LIMITS.idle_ms
+        && it.taken_ms <= LIMITS.taken_ms
+        && it.least_rate >= LIMITS.least_rate
 }
 
 /// The variables, with U+FFFD for what is not UTF-8.
@@ -135,10 +170,15 @@ fn said(name: &str, what: &str) -> String {
 
 /// Serves until it is stopped. It returns only when it can't, with why.
 #[unconfined]
-fn serve_pages() -> String {
-    match start() {
+fn serve_pages(tested: Option<Limits>) -> String {
+    let limits = match tested {
+        Some(it) if is_as_strict(it) => it,
+        Some(_) => return "--test-limits: one lets a client have more than the real one".to_string(),
+        None => LIMITS,
+    };
+    match start(tested.is_some()) {
         Ok((site, listener)) => {
-            serving::serve(listener, Arc::new(site));
+            serving::serve(listener, Arc::new(site), limits);
             "can't serve".to_string()
         }
         Err(why) => why,
@@ -146,13 +186,16 @@ fn serve_pages() -> String {
 }
 
 #[unconfined]
-fn start() -> Result<(Site, TcpListener), String> {
+fn start(is_test: bool) -> Result<(Site, TcpListener), String> {
     let env = variables();
     let env = env.as_slice();
     look_over(env)?;
     let Ok(address) = needed(env, ADDRESS)?.parse::<SocketAddr>() else {
         return Err(said(ADDRESS, " must be an IP address and a port, such as 0.0.0.0:3702"));
     };
+    if is_test && !address.ip().is_loopback() {
+        return Err(said(ADDRESS, " must be one of this machine with --test-limits"));
+    }
     let files = match files::load(needed(env, FOLDER)?) {
         Ok(it) => it,
         Err(why) => return Err(said(FOLDER, why.as_str())),
@@ -160,6 +203,9 @@ fn start() -> Result<(Site, TcpListener), String> {
     let count = files.count();
     let site = Site { files, rattle_page: value(env, RATTLE_PAGE) == Some("on") };
     let Ok(listener) = TcpListener::bind(address) else { return Err(said(ADDRESS, ": can't listen there")); };
+    if !serving::bound(&listener) {
+        return Err("can't bound the buffers of its connections".to_string());
+    }
     let mut line = "charter-door pages: ".to_string();
     line.push_str(count.to_string().as_str());
     line.push_str(" files, listening on port ");
@@ -183,8 +229,8 @@ fn is_healthy(port: u16) -> bool {
 #[unconfined]
 fn main() -> u8 {
     match read_arguments() {
-        Some(Command::Pages) => {
-            let mut line = said("charter-door: ", serve_pages().as_str());
+        Some(Command::Pages(tested)) => {
+            let mut line = said("charter-door: ", serve_pages(tested).as_str());
             line.push('\n');
             let _ = write_all(ERRORS, line.as_bytes());
             1

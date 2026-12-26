@@ -986,7 +986,8 @@ The part of the door that is in Rattle: the website. It gives the answers of the
 | Command | What it does |
 |---|---|
 | `charter-door pages` | Reads the website into memory, writes one line, and serves until it is stopped. It exits with 1 when it can't, and says why |
-| `charter-door health <port>` | Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, else with 1 |
+| `charter-door health <port>` | Exits with 0 if `GET /robots.txt` on that port of 127.0.0.1 gives 200 within 3 seconds, else with 1. So also with 1 while each of the 128 connections is taken, though the website is up for those who have one |
+| `charter-door pages --test-limits <connections> <requests> <head ms> <idle ms> <taken ms> <least rate>` | For tests: the same with stricter limits. It exits with 1 if one of them lets a client have more than the real one, or if the address is not one of this machine |
 
 | Setting | |
 |---|---|
@@ -1000,7 +1001,7 @@ mistake. It has no key, no secret and no data, and calls nobody.
 
 **The files are read once, at start**, so no request reaches the disk: a path only chooses from a table of names. A new website needs a new start. There may be 2,000 files and as many folders, 16 MiB
 in one file and 64 MiB in all, and a size is looked at before memory is taken for it. These stop it at start: more than that, no `index.html`, a file that can't be read, a symbolic link, anything else that is
-neither a file nor a folder, a time before 1970, and a file of `/.well-known/` or of the rows that is not UTF-8. Names that start with a dot are passed over, since they are 404.
+neither a file nor a folder, a name with an ending that has no type in `door/src/files.rt` (only `LICENSE` may have none), a time before 1970, and a file of `/.well-known/` or of the rows that is not UTF-8. Names that start with a dot are passed over, since they are 404.
 
 **What Rattle checked:** the code does not panic. **No contract says which answer a request gets.**
 
@@ -1008,9 +1009,23 @@ neither a file nor a folder, a time before 1970, and a file of `/.well-known/` o
 are not compared, and nor is the order of the headers. The requests: every file by `GET` and `HEAD`, conditions, ranges, over 400 hostile paths, and 3,000 random requests with random conditions. Also 300 files with random times, since
 the tag of a file has its time in milliseconds as Node rounds it. That is right for times from 2004 to 2039.
 
-Its server is its own (`door/src/serving.rt`), made of the parts of `base/`: a 304 or 204 says no `Content-Length`, where `serve` writes 0; a value with a byte over 0x7e is let in, as browsers send them; and a client has as long
-as it needs for a large file if it takes something every 30 seconds and 8 KiB a second on average, with 30 seconds more. For the rest it has the numbers of `Limits::usual()`: 128 connections, 10 seconds for a head, 125 seconds between two requests, 1,000 requests on a connection.
-One connection more gets 503 `{"error":"capacity"}`.
+Its server is its own (`door/src/serving.rt`), made of the parts of `base/`: a 304 or 204 says no `Content-Length`, where `serve` writes 0; a value with a byte over 0x7e is let in, as browsers send them; and
+a client has as long as it needs for a large file, if it goes on taking it.
+
+| Limit | In the program (`LIMITS` in `door/src/main.rt`) | Tested with (`src/rattle-door/limits.test.ts`) |
+|---|---|---|
+| Connections at once. One more is **closed without an answer**, so that Caddy can ask the other door. A 503 would go to the visitor | 128 | 128, and 1 |
+| Requests on a connection | 1,000 | 1,000 |
+| For the head of a request | 10 s | 1 s |
+| Between two requests | 125 s | 1 s |
+| For a client to take any of an answer, and the end of the last one | 30 s | 1 s, 2.5 s and 3 s |
+| What it has to take on average, beyond that time | 8 KiB/s | 128 KiB/s |
+
+So the tests show that the code keeps the shorter times. Of the longer ones only the 30 seconds were seen at work, in the measurement below.
+
+**Memory.** No answer copies a file: it is sent from where it is. Linux keeps what was sent and not taken, and that counts as memory of the container, so the program has it keep no more than 128 KiB for a
+connection. A connection has its place until its client took what was sent. One who does not is reset, so that nothing is left of it. Measured with a container of 64 MiB and 128 clients who asked for the largest file of the website and read
+nothing, three times one after another: about 40 MB at most, of which 22 MB were for the connections. Without the bound on what Linux keeps, the first 128 took over 90 MB, and the container was killed.
 
 ### Where the pages differ
 

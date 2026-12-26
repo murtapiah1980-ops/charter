@@ -128,7 +128,8 @@ pub fn load(dir: &str) -> Result<Files, String> {
                 return Err(" has more than 2000 files in it".to_string());
             }
             let left = MOST_BYTES.saturating_sub(total);
-            let file = match read(at(dir, path.as_str()).as_str(), path.as_str(), if left < LONGEST { left } else { LONGEST }) {
+            let Some(kind) = type_of(name) else { return Err(about("no type is known for the ending of", path.as_str())); };
+            let file = match read(at(dir, path.as_str()).as_str(), kind, if left < LONGEST { left } else { LONGEST }) {
                 Ok(it) => it,
                 Err(error) if matches!(error.kind(), ErrorKind::FileTooLarge) => {
                     return Err(about("over 16 MiB in one file, or 64 MiB in all, with", path.as_str()));
@@ -172,7 +173,7 @@ fn about(what: &str, path: &str) -> String {
 
 /// `FileTooLarge` if it has more than `most` bytes.
 #[unconfined]
-fn read(at: &str, path: &str, most: usize) -> io::Result<File> {
+fn read(at: &str, kind: &'static str, most: usize) -> io::Result<File> {
     let mut open = Open::open(at)?;
     let about = open.metadata()?;
     if about.len() > most as u64 {
@@ -199,7 +200,7 @@ fn read(at: &str, path: &str, most: usize) -> io::Result<File> {
     etag.push('-');
     push_hex(modified, &mut etag);
     etag.push('"');
-    Ok(File { body, kind: type_of(path), etag, modified })
+    Ok(File { body, kind, etag, modified })
 }
 
 /// A file's time as Node gives it in `mtime`. None before 1970 and after the year 9999.
@@ -216,15 +217,14 @@ fn milliseconds(time: SystemTime) -> Option<u64> {
     Some(since.as_secs().saturating_mul(1000).saturating_add((nanos / 1000000) as u64).saturating_add(up))
 }
 
-/// The type that the ending of a name says, as the package `mime-types` has it.
-fn type_of(path: &str) -> &'static str {
-    const OTHER: &str = "application/octet-stream";
-    let name = match path.rsplit_once('/') {
-        Some((_, name)) => name,
-        None => path,
-    };
-    let Some((_, ending)) = name.rsplit_once('.') else { return OTHER; };
-    match ending.to_ascii_lowercase().as_str() {
+/// The type that the ending of a name says, as the package `mime-types` has it. None for an ending that is not here, so that a new kind of file is not
+/// served as something else than what the door in TypeScript says. A licence has no ending, and there it is only bytes.
+fn type_of(name: &str) -> Option<&'static str> {
+    if name == "LICENSE" {
+        return Some("application/octet-stream");
+    }
+    let (_, ending) = name.rsplit_once('.')?;
+    Some(match ending.to_ascii_lowercase().as_str() {
         "html" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "js" => "text/javascript; charset=utf-8",
@@ -238,6 +238,6 @@ fn type_of(path: &str) -> &'static str {
         "webp" => "image/webp",
         "ico" => "image/vnd.microsoft.icon",
         "woff2" => "font/woff2",
-        _ => OTHER,
-    }
+        _ => return None,
+    })
 }

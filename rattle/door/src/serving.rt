@@ -7,6 +7,8 @@
 //! Nobody here has a use for a body, so none is read: the answer is sent, and the connection closes. No contract speaks of any of this.
 
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::linux;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::thread::{self, Builder};
@@ -15,21 +17,43 @@ use std::time::Duration;
 use crate::base::http::body::{Length, length_of};
 use crate::base::http::head::write_response;
 use crate::base::http::relay::{self, Waits};
-use crate::base::http::server::{Answer, Bad, Place, STACK, linger, next_request, says};
+use crate::base::http::server::{Bad, Place, STACK, linger, next_request, says};
 use crate::files::Files;
-use crate::pages;
+use crate::pages::{self, Answer};
 
-const CONNECTIONS: usize = 128;
-/// As `Limits::usual` of base/http/server.rt. Caddy keeps a connection for 2 minutes, so that it is the one to close.
-const HEAD_MS: u64 = 10000;
-const IDLE_MS: u64 = 125000;
-const REQUESTS: u64 = 1000;
-/// How long the thread that accepts may take to say that there is no place, and how long it waits after `accept` failed.
-const AT_ONCE_MS: u64 = 10;
+/// How long the thread that accepts waits after `accept` failed.
 const PAUSE_MS: u64 = 100;
+/// Between two looks at whether a client took the rest.
+const TAKEN_MS: u64 = 20;
 
-/// Of an answer the client has to take something every 30 seconds, and 8 KiB a second on average, with 30 seconds more for pauses. Only `give` is used, which has no use for the first two.
-const WAITS: Waits = Waits { answer_ms: 30000, request_ms: 30000, taken_ms: 30000, least_rate: 8192, still_ms: 1000 };
+/// How much Linux may keep of what is sent and was not taken, and of what came and was not read, for one connection. It takes twice as much, for its own use. **Without this it keeps
+/// up to 4 MiB of an answer**, which counts as memory of the container: 128 clients who do not read the largest script would take 75 MiB.
+const KEPT_TO_SEND: i32 = 65536;
+const KEPT_TO_READ: i32 = 32768;
+
+/// What clients may take. main.rt has the numbers.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Connections at once.
+    pub connections: usize,
+    /// Requests on one of them.
+    pub requests: u64,
+    /// For the head of a request.
+    pub head_ms: u64,
+    /// Between two requests.
+    pub idle_ms: u64,
+    /// For a client to take any of the answer that waits for it.
+    pub taken_ms: u64,
+    /// How many bytes a second it has to take on average, beyond `taken_ms`.
+    pub least_rate: u64,
+}
+
+impl Limits {
+    /// Only `give` is used, which has no use for the first two.
+    fn waits(self) -> Waits {
+        Waits { answer_ms: self.taken_ms, request_ms: self.taken_ms, taken_ms: self.taken_ms, least_rate: self.least_rate, still_ms: 1000 }
+    }
+}
 
 /// What there is to serve.
 #[derive(Drop)]
@@ -39,97 +63,140 @@ pub struct Site {
     pub rattle_page: bool,
 }
 
-/// Answers until it is stopped.
+/// Bounds what Linux keeps for the connections that this will accept: they have it from here. False if it would not.
 #[unconfined]
-pub fn serve(listener: TcpListener, site: Arc<Site>) {
+pub fn bound(listener: &TcpListener) -> bool {
+    let descriptor = listener.as_fd().as_raw_fd().cast_unsigned();
+    // SOL_SOCKET with SO_SNDBUF and SO_RCVBUF.
+    linux::setsockopt_sndbuf(descriptor, 1, 7, Some(&KEPT_TO_SEND.to_ne_bytes()), 4) == 0 && linux::setsockopt_rcvbuf(descriptor, 1, 8, Some(&KEPT_TO_READ.to_ne_bytes()), 4) == 0
+}
+
+/// Answers until it is stopped.
+///
+/// **A connection for which there is no place is closed without a word.** Caddy gives a 503 to the visitor, but asks the other door when it gets no answer.
+#[unconfined]
+pub fn serve(listener: TcpListener, site: Arc<Site>, limits: Limits) {
     let open = Arc::new(AtomicUsize::new(0));
     loop {
         let Ok((stream, _)) = listener.accept() else {
             let _ = thread::try_sleep(Duration::from_millis(PAUSE_MS));
             continue;
         };
-        let Some(place) = Place::take(&open, CONNECTIONS) else {
-            if let Some(bytes) = whole(&Answer::error(503, "capacity")) {
-                let _ = relay::put(&stream, bytes.as_slice(), AT_ONCE_MS);
-            }
-            continue;
-        };
+        let Some(place) = Place::take(&open, limits.connections) else { continue; };
         let site = site.clone();
         // One that is refused a thread is dropped, and its place is free again.
         let _ = Builder::new().stack_size(STACK).spawn(move || {
-            converse(&site, &stream);
+            if converse(&site, &stream, limits) { wait_until_taken(&stream, limits.taken_ms) } else { forget(&stream) }
             drop(stream);
             drop(place);
         });
     }
 }
 
-/// Answers the requests of one connection.
+/// Answers the requests of one connection. False if its client did not take an answer.
 #[unconfined]
-fn converse(site: &Site, stream: &TcpStream) {
+fn converse(site: &Site, stream: &TcpStream, limits: Limits) -> bool {
     if stream.set_nodelay(true).is_err() {
-        return;
+        return true;
     }
     // What came and was not taken yet.
     let mut buffer: Vec<u8> = Vec::new();
-    let mut left = REQUESTS;
+    let mut left = limits.requests;
     loop {
-        let request = match next_request(stream, &mut buffer, HEAD_MS) {
+        let request = match next_request(stream, &mut buffer, limits.head_ms) {
             Ok((request, _)) => request,
-            Err(Bad::Gone) => return,
+            Err(Bad::Gone) => return true,
             Err(_) => {
-                let _ = send(stream, &Answer::error(400, "bad_request"), false, true);
-                return;
+                return send(stream, &Answer::error(400, "bad_request"), false, true, limits);
             }
         };
         let is_head = request.method.as_str() == "HEAD";
         let has_body = match length_of(request.headers.as_slice(), usize::MAX) {
             Ok(length) => !matches!(length, Length::None | Length::Fixed(0)),
             Err(_) => {
-                let _ = send(stream, &Answer::error(400, "bad_request"), is_head, true);
-                return;
+                return send(stream, &Answer::error(400, "bad_request"), is_head, true, limits);
             }
         };
         left = left.saturating_sub(1);
         let closes = has_body || left == 0 || request.is_old || says(request.headers.as_slice(), b"connection", b"close");
         let answer = pages::answer(&site.files, site.rattle_page, &request);
-        if !send(stream, &answer, is_head, closes) || closes {
-            return;
+        if !send(stream, &answer, is_head, closes, limits) {
+            return false;
+        }
+        if closes {
+            return true;
         }
         // While it waits it holds nothing of what was asked, nor what the allocator kept of it for this thread.
         drop(request);
         drop(answer);
         std::alloc::release_kept();
-        if !relay::waits_for_next(stream, &mut buffer, IDLE_MS) {
-            return;
+        // The end of an answer may be with Linux still. Whoever does not take that is not only idle.
+        let first = if limits.taken_ms < limits.idle_ms { limits.taken_ms } else { limits.idle_ms };
+        if !relay::waits_for_next(stream, &mut buffer, first) {
+            if has_untaken(stream) {
+                return true;
+            }
+            if !relay::waits_for_next(stream, &mut buffer, limits.idle_ms.saturating_sub(first)) {
+                return true;
+            }
         }
     }
 }
 
+// ---- The end of a connection
+//
+// Linux goes on with what was not taken when a connection is closed, for minutes, and it counts as memory of the container. So a client who opens one after another and reads
+// nothing would fill it, though none has a place any more. Here a place is free only when nothing is left.
+
+/// Waits until the client took all that was sent, for so long. What is left then is forgotten.
+#[unconfined]
+fn wait_until_taken(stream: &TcpStream, ms: u64) {
+    let mut left = ms;
+    while has_untaken(stream) {
+        if left == 0 {
+            forget(stream);
+            return;
+        }
+        let _ = thread::try_sleep(Duration::from_millis(TAKEN_MS));
+        left = left.saturating_sub(TAKEN_MS);
+    }
+}
+
+/// Whether the client is there and Linux still has something for it.
+#[unconfined]
+fn has_untaken(stream: &TcpStream) -> bool {
+    // TCP_INFO: the state, where 7 is TCP_CLOSE, which it has after the client reset it; how many segments nobody has acknowledged; and how many bytes were not sent.
+    let mut about = [0u8; 512];
+    let mut size = 512u32.to_ne_bytes();
+    if linux::getsockopt_tcp_info(stream.as_fd().as_raw_fd().cast_unsigned(), 6, 11, &mut about, &mut size) != 0 {
+        return false;
+    }
+    about[0] != 7 && (about[24..28] != [0; 4] || about[144..148] != [0; 4])
+}
+
+/// Has the connection reset when it is closed, and what Linux has for it dropped: SO_LINGER, on, with no time.
+#[unconfined]
+fn forget(stream: &TcpStream) {
+    let _ = linux::setsockopt_linger(stream.as_fd().as_raw_fd().cast_unsigned(), 1, 13, &[1, 0, 0, 0, 0, 0, 0, 0], 8);
+}
+
 /// Sends an answer, and `{"error":"internal"}` in its place if its head can't be written. If it is the last one the client gets a while to read it. False if the client did not take it.
 #[unconfined]
-fn send(stream: &TcpStream, answer: &Answer, is_head: bool, closes: bool) -> bool {
+fn send(stream: &TcpStream, answer: &Answer, is_head: bool, closes: bool, limits: Limits) -> bool {
     let is_sent = match head_of(answer, closes) {
-        Some(head) => relay::give(stream, head.as_slice(), if is_head { &[] } else { answer.body.as_slice() }, WAITS, &|| true),
-        None => match whole(&Answer::error(500, "internal")) {
-            Some(bytes) => {
-                let _ = relay::give(stream, bytes.as_slice(), &[], WAITS, &|| true);
-                false
+        Some(head) => relay::give(stream, head.as_slice(), if is_head { &[] } else { answer.body.bytes() }, limits.waits(), &|| true),
+        None => {
+            let error = Answer::error(500, "internal");
+            if let Some(head) = head_of(&error, true) {
+                let _ = relay::give(stream, head.as_slice(), error.body.bytes(), limits.waits(), &|| true);
             }
-            None => false,
-        },
+            false
+        }
     };
     if closes && is_sent {
         linger(stream);
     }
     is_sent
-}
-
-/// The bytes of an answer that is the last of its connection.
-fn whole(answer: &Answer) -> Option<Vec<u8>> {
-    let mut out = head_of(answer, true)?;
-    out.extend_from_slice(answer.body.as_slice());
-    Some(out)
 }
 
 /// The head of an answer. None if `write_response` refuses its status or a header. With a 204 or a 304 it says no length, since they have no body, and in a 304 it would be taken for
@@ -142,7 +209,7 @@ fn head_of(answer: &Answer, closes: bool) -> Option<Vec<u8>> {
     if closes {
         headers.push(("Connection", "close"));
     }
-    let head = write_response(answer.status, headers.as_slice(), answer.body.len())?;
+    let head = write_response(answer.status, headers.as_slice(), answer.body.bytes().len())?;
     if answer.status != 204 && answer.status != 304 {
         return Some(head);
     }

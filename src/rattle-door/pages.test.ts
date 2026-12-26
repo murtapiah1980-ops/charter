@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { freePort } from '../rattle-base/serve.js';
 import { ask, compare, read, sent, written, type Answered, type Asked } from './compare.js';
-import { folder, ran, startDoor, startPages, website } from './programs.js';
+import { folder, ran, startDoor, startPages, testLimits, website } from './programs.js';
 
 const skip = coreRunsHere();
 
@@ -74,7 +74,7 @@ test('folders, and what is not there', { skip }, async () => {
 test('files of other types, with times of any kind', { skip }, async (t) => {
   const dir = folder(t);
   mkdirSync(join(dir, 'a b', 'ü'), { recursive: true });
-  const names = ['index.html', 'a.PNG', 'a.jpg', 'a.webp', 'a.ico', 'a.md', 'a.nothing-known', 'a.', 'a', 'A', 'b.tar.html', 'empty.txt', 'a b/c d.txt', 'a b/index.html', 'a b/ü/é+%&.js', 'a b.html'];
+  const names = ['index.html', 'a.PNG', 'a.jpg', 'a.webp', 'a.ico', 'a.md', 'A.md', 'LICENSE', 'b.tar.html', 'empty.txt', 'a b/c d.txt', 'a b/index.html', 'a b/ü/é+%&.js', 'a b.html'];
   for (const name of names) writeFileSync(join(dir, name), name === 'empty.txt' ? '' : `this is ${name}`);
   const below = seeded(4);
   // Node rounds the time to a millisecond after it was a double: the edges of that, and any others from 2004 on.
@@ -217,13 +217,15 @@ test('ranges', { skip }, async () => {
 
 test('400 hostile paths', { skip }, async () => {
   const at = await both();
-  const odd = ['..', '%2e%2e', '%2E.', '.', '%2e', '...', '%2f', '%5c', '..%5c', '..\\', '%00', '%', '%2', '%zz', '%ff', '%c3%a9', '%ed%a0%80', '%c0%af', '%25', '%252e%252e', '', '/', '.git', '%2egit', '.env', '~', ';a', ':', '%20', '%0a', '%0d%0aX: y', '+', '*'];
+  const odd = ['..', '%2e%2e', '%2E.', '.', '%2e', '...', '%2f', '%5c', '..%5c', '..\\', '%00', '%', '%2', '%zz', '%ff', '%c3%a9', '%ed%a0%80', '%c0%af', '%25', '%252e%252e', '', '/', '.git', '%2egit', '.env', '~', ';a', ':', '%20', '%0a', '%0d%0aX:%20y', '+', '*'];
   const paths = [
     ...odd.flatMap((one) => [`/${one}`, `/${one}/`, `/${one}/index.html`, `/fonts/${one}`, `/fonts/${one}/LICENSE`, `/index.html${one}`, `/index.html/${one}`, `/agents${one}`, `/x/${one}/${one}/agents`, `/${one}rattle-checks.json`]),
     ...['/index.html/', '/agents/', '/agents.html/', '/robots.txt/', '/robots.txt/x', '/INDEX.HTML', '/Agents', '/AGENTS.html', '/Fonts', '/fonts/license', '/etc/passwd', '/../../../../etc/passwd', '/..%2f..%2f..%2fetc%2fpasswd', '/package.json', '/../package.json'],
     ...['/.well-known/X402LIST.TXT', '/.WELL-KNOWN/x402list.txt/', '/.well-known//x402list.txt', '/./.well-known/x402list.txt', '/.well-known%2fx402list.txt', '/%2ewell-known/x402list.txt', '/.well-known/x402list.txt//', '/V1/Rattle-Checks', '/v1/rattle-checks/', '/v1/rattle-checks//', '/v1//rattle-checks', '/v1/rattle%2dchecks', '//v1/rattle-checks', '/v1/../agents', '/v1/%ff'],
     `/${'a'.repeat(8000)}`, `/${'a/'.repeat(4000)}`, `/${'../'.repeat(2600)}agents`, `/${'./'.repeat(4000)}agents`, `/${'%61'.repeat(2600)}`, `/${'/'.repeat(8000)}agents`,
-  ].filter((path) => !path.includes(' '));
+  ];
+  // A space would end the target, and what came after it would not be asked for.
+  for (const path of paths) assert.ok(/^\/[\x21-\x7e]*$/.test(path), path);
   const targets = [...new Set(paths)].flatMap((path) => [path, `${path}?a=../b%00&c="`]);
   assert.ok(targets.length >= 400, String(targets.length));
   assert.deepEqual(await compare(at.theirs, at.ours, targets.map((target) => get(target))), []);
@@ -387,17 +389,22 @@ test('refused at start, by name', { skip }, async (t) => {
   await refused(made((at) => { mkdirSync(join(at, 'a')); symlinkSync('/etc', join(at, 'a', '.b')); }), /symbolic link \/a\/\.b/);
   await refused(made((at) => execFileSync('mkfifo', [join(at, 'pipe')])), /neither a file nor a folder \/pipe/);
   const sized = (at: string, name: string, size: number): void => { writeFileSync(join(at, name), ''); truncateSync(join(at, name), size); };
-  await refused(made((at) => sized(at, 'large', 16 * 1024 * 1024 + 1)), /over 16 MiB in one file, or 64 MiB in all, with \/large/);
+  await refused(made((at) => sized(at, 'large.txt', 16 * 1024 * 1024 + 1)), /over 16 MiB in one file, or 64 MiB in all, with \/large\.txt/);
   // With index.html that is one byte over.
-  await refused(made((at) => { for (const name of ['a', 'b', 'c', 'd']) sized(at, name, 16 * 1024 * 1024); }), /64 MiB in all/);
-  await refused(made((at) => { for (let i = 0; i < 2000; i++) writeFileSync(join(at, `${i}`), ''); }), /more than 2000 files/);
+  await refused(made((at) => { for (const name of ['a', 'b', 'c', 'd']) sized(at, `${name}.txt`, 16 * 1024 * 1024); }), /64 MiB in all/);
+  await refused(made((at) => { for (let i = 0; i < 2000; i++) writeFileSync(join(at, `${i}.txt`), ''); }), /more than 2000 files/);
   await refused(made((at) => { for (let i = 0; i < 2001; i++) mkdirSync(join(at, `${i}`)); }), /more than 2000 folders/);
   await refused(made((at) => { cpSync(dir, at, { recursive: true }); writeFileSync(join(at, 'well-known', 'x402list.txt'), Buffer.from([0xff])); }), /not UTF-8 \/well-known\/x402list\.txt/);
 
+  // A file whose type nobody has said, where the other door may have one.
+  for (const name of ['a.pdf', 'a.map', 'a.', 'license', 'Makefile']) {
+    await refused(made((at) => { mkdirSync(join(at, 'x')); writeFileSync(join(at, 'x', name), ''); }), new RegExp(`^charter-door: CHARTER_PAGES_DIR: no type is known for the ending of /x/${name.replace('.', '\\.')}\n$`));
+  }
+
   // Taken: every setting, names of other programs, a hidden file, and as much as there may be.
-  const full = made((at) => { sized(at, 'large', 16 * 1024 * 1024); for (let i = 0; i < 1998; i++) writeFileSync(join(at, `${i}`), ''); mkdirSync(join(at, '.git')); writeFileSync(join(at, '.git', 'x'), ''); });
+  const full = made((at) => { sized(at, 'large.txt', 16 * 1024 * 1024); for (let i = 0; i < 1998; i++) writeFileSync(join(at, `${i}.txt`), ''); mkdirSync(join(at, '.git')); writeFileSync(join(at, '.git', 'x'), ''); });
   const pages = await startPages(t, { CHARTER_PAGES_DIR: full.CHARTER_PAGES_DIR!, CHARTER_RATTLE_PAGE: 'off', CHARTER_REQUEST_LOG: 'off', CHARTER_PAGES_LOG_DIR: '/nothing', PATH: '/bin', DOOR_KEY: 'x' });
-  assert.equal((await ask(`127.0.0.1:${pages.port}`, get('/large'))).body.length, 16 * 1024 * 1024);
+  assert.equal((await ask(`127.0.0.1:${pages.port}`, get('/large.txt'))).body.length, 16 * 1024 * 1024);
   assert.equal((await ran(['pages'], { ...env, CHARTER_PAGES_ADDRESS: `127.0.0.1:${pages.port}` })).error, "charter-door: CHARTER_PAGES_ADDRESS: can't listen there\n");
 });
 
@@ -417,7 +424,7 @@ test('charter-door health <port>', { skip }, async (t) => {
   const before = Date.now();
   assert.equal(await health((silent.address() as AddressInfo).port), 1);
   assert.ok(Date.now() - before >= 2900 && Date.now() - before < 8000, String(Date.now() - before));
-  for (const args of [[], ['page'], ['pages', 'x'], ['health'], ['health', 'x'], ['health', '65536'], ['health', '1', '2']]) {
+  for (const args of [[], ['page'], ['pages', 'x'], ['pages', '--test-limits'], ['pages', '--test-limits', '1', '1', '1', '1', '1', 'x'], ['pages', ...testLimits({}), '1'], ['health'], ['health', 'x'], ['health', '65536'], ['health', '1', '2']]) {
     const { status, error } = await ran(args, { CHARTER_PAGES_DIR: dir });
     assert.equal(status, 2, args.join(' '));
     assert.match(error, /^usage: charter-door pages/);

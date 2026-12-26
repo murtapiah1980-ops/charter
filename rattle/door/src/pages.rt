@@ -4,7 +4,7 @@
 //! It is a function of the files and the request alone. No contract speaks of it: src/rattle-door/pages.test.ts compares the answers of both.
 
 use crate::base::http::head::{Request, is_called};
-use crate::base::http::server::Answer;
+use crate::base::http::server;
 use crate::base::json::{hex_digit, nibble};
 use crate::dates;
 use crate::files::{CHECKS, CHECKS_FILE, File, Files, RATTLE_FILE, is_route};
@@ -12,10 +12,43 @@ use crate::sha1::tag;
 
 type Headers = Vec<(String, String)>;
 
+/// An answer. `Answer` of rattle/base owns its body, so each would copy its file, and the memory would grow with clients who are slow to take theirs.
+#[derive(Drop)]
+pub struct Answer<'a> {
+    pub status: u16,
+    pub headers: Headers,
+    pub body: Body<'a>,
+}
+
+#[derive(Drop)]
+pub enum Body<'a> {
+    /// A few words of its own.
+    Own(Vec<u8>),
+    /// A file, or a part of one, where `Files` has it.
+    Shared(&'a [u8]),
+}
+
+impl Answer<'_> {
+    /// `{"error":"<code>"}`, as `Answer::error` of rattle/base has it.
+    pub fn error(status: u16, code: &str) -> Answer<'static> {
+        let it = server::Answer::error(status, code);
+        Answer { status: it.status, headers: it.headers, body: Body::Own(it.body) }
+    }
+}
+
+impl Body<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Body::Own(it) => it.as_slice(),
+            Body::Shared(it) => *it,
+        }
+    }
+}
+
 /// The answer. That to HEAD has the body of the one to GET, and the server leaves it out.
 ///
 /// Without `rattle_page` the page /rattle and its rows are not there, under any name.
-pub fn answer(files: &Files, rattle_page: bool, request: &Request) -> Answer {
+pub fn answer<'a>(files: &'a Files, rattle_page: bool, request: &Request) -> Answer<'a> {
     let (path, query) = match request.target.as_str().split_once('?') {
         Some((path, query)) => (path, Some(query)),
         None => (request.target.as_str(), None),
@@ -29,7 +62,7 @@ pub fn answer(files: &Files, rattle_page: bool, request: &Request) -> Answer {
     given
 }
 
-fn chosen(files: &Files, rattle_page: bool, request: &Request, path: &str, query: Option<&str>) -> Answer {
+fn chosen<'a>(files: &'a Files, rattle_page: bool, request: &Request, path: &str, query: Option<&str>) -> Answer<'a> {
     let method = request.method.as_str();
     // Also when the rows are hidden.
     if method == "OPTIONS" && is_route(path, CHECKS) {
@@ -37,7 +70,7 @@ fn chosen(files: &Files, rattle_page: bool, request: &Request, path: &str, query
         add(&mut headers, "Access-Control-Allow-Methods", "GET, POST, OPTIONS");
         add(&mut headers, "Access-Control-Allow-Headers", "Content-Type, PAYMENT-SIGNATURE, X-PAYMENT");
         add(&mut headers, "Access-Control-Max-Age", "600");
-        return Answer { status: 204, headers, body: Vec::new() };
+        return Answer { status: 204, headers, body: Body::Own(Vec::new()) };
     }
     if method != "GET" && method != "HEAD" {
         return not_found();
@@ -98,9 +131,9 @@ fn add(headers: &mut Headers, name: &str, value: &str) {
     headers.push((name.to_string(), value.to_string()));
 }
 
-fn not_found() -> Answer {
+fn not_found() -> Answer<'static> {
     let mut given = Answer::error(404, "not_found");
-    let etag = tag(given.body.as_slice());
+    let etag = tag(given.body.bytes());
     add(&mut given.headers, "ETag", etag.as_str());
     given
 }
@@ -158,7 +191,7 @@ fn decode(text: &str) -> Option<String> {
 }
 
 /// Sends whoever names a folder without a slash at the end to the address with one.
-fn to_folder(path: &str, query: Option<&str>) -> Answer {
+fn to_folder(path: &str, query: Option<&str>) -> Answer<'static> {
     // Several slashes at the start would be read as the name of another site.
     let mut to = if path.starts_with("//") { "/".to_string() } else { String::new() };
     to.push_str(if path.starts_with("//") { path.trim_start_matches('/') } else { path });
@@ -186,7 +219,7 @@ fn to_folder(path: &str, query: Option<&str>) -> Answer {
     add(&mut headers, "Content-Security-Policy", "default-src 'none'");
     add(&mut headers, "X-Content-Type-Options", "nosniff");
     add(&mut headers, "Location", to.as_str());
-    Answer { status: 301, headers, body: body.into_bytes() }
+    Answer { status: 301, headers, body: Body::Own(body.into_bytes()) }
 }
 
 /// The package `encodeurl`, for ASCII: what may not stand in an address is escaped, and an escape that is there stays. A `%` that begins none is escaped with what made it none.
@@ -236,18 +269,18 @@ fn encode_byte(byte: u8, out: &mut String) {
 // ---- Files
 
 /// `res.send` of Express: the whole body, or 304. It knows no ranges, and says no time.
-fn by_name(file: &File, request: &Request) -> Answer {
+fn by_name<'a>(file: &'a File, request: &Request) -> Answer<'a> {
     let mut headers: Headers = Vec::new();
     add(&mut headers, "ETag", file.etag.as_str());
     if is_fresh(request, file.etag.as_str(), None) {
-        return Answer { status: 304, headers, body: Vec::new() };
+        return Answer { status: 304, headers, body: Body::Own(Vec::new()) };
     }
     add(&mut headers, "Content-Type", file.kind);
-    Answer { status: 200, headers, body: file.body.clone() }
+    Answer { status: 200, headers, body: Body::Shared(file.body.as_slice()) }
 }
 
 /// `send`: the file, a part of it, 304, or why not.
-fn from_folder(file: &File, request: &Request) -> Answer {
+fn from_folder<'a>(file: &'a File, request: &Request) -> Answer<'a> {
     let written = file.modified / 1000;
     let seconds = i64::try_from(written).unwrap_or(i64::MAX);
     let etag = file.etag.as_str();
@@ -260,7 +293,7 @@ fn from_folder(file: &File, request: &Request) -> Answer {
         return failed(412, file, headers);
     }
     if is_fresh(request, etag, Some(seconds)) {
-        return Answer { status: 304, headers, body: Vec::new() };
+        return Answer { status: 304, headers, body: Body::Own(Vec::new()) };
     }
     let part = match value(request, b"range") {
         Some(wanted) => part_of(wanted.as_str(), file.body.len()),
@@ -282,19 +315,17 @@ fn from_folder(file: &File, request: &Request) -> Answer {
             let last = from.saturating_add(count).saturating_sub(1);
             add(&mut headers, "Content-Range", range_text(Some((from, last)), file.body.len()).as_str());
             add(&mut headers, "Content-Type", file.kind);
-            let mut body: Vec<u8> = Vec::new();
-            body.extend_from_slice(some);
-            Answer { status: 206, headers, body }
+            Answer { status: 206, headers, body: Body::Shared(some) }
         }
         _ => {
             add(&mut headers, "Content-Type", file.kind);
-            Answer { status: 200, headers, body: file.body.clone() }
+            Answer { status: 200, headers, body: Body::Shared(file.body.as_slice()) }
         }
     }
 }
 
 /// The door's error after `send` has written the headers of the file: they stay, its type too, but Express gives that a `charset`.
-fn failed(status: u16, file: &File, headers: Headers) -> Answer {
+fn failed(status: u16, file: &File, headers: Headers) -> Answer<'static> {
     let mut headers = headers;
     let mut kind = file.kind.to_string();
     if !kind.as_str().contains("charset=") {

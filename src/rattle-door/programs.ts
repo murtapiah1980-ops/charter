@@ -15,6 +15,24 @@ import { freePort } from '../rattle-base/serve.js';
 /** The pages in Rattle (rattle/door/src/main.rt). x86-64 Linux with AVX2 only. */
 export const DOOR_PROGRAM = fileURLToPath(new URL('../../rattle/bin/charter-door', import.meta.url));
 
+/** The limits of the server, in the order of `--test-limits`. */
+export interface Limits {
+  connections: number;
+  requests: number;
+  headMs: number;
+  idleMs: number;
+  takenMs: number;
+  leastRate: number;
+}
+
+/** Those that the program has by itself (`LIMITS` in rattle/door/src/main.rt). */
+export const REAL: Limits = { connections: 128, requests: 1000, headMs: 10_000, idleMs: 125_000, takenMs: 30_000, leastRate: 8192 };
+
+export const testLimits = (change: Partial<Limits>): string[] => {
+  const it = { ...REAL, ...change };
+  return ['--test-limits', ...[it.connections, it.requests, it.headMs, it.idleMs, it.takenMs, it.leastRate].map(String)];
+};
+
 export interface Running {
   port: number;
   stop(): Promise<void>;
@@ -47,10 +65,10 @@ export async function ran(args: string[], env: Record<string, string>): Promise<
   return { status, ...said };
 }
 
-/** Starts `charter-door pages` on 127.0.0.1, with these settings beside the address. */
-export async function startPages(t: Until, env: Record<string, string>): Promise<Running> {
+/** Starts `charter-door pages` on 127.0.0.1, with these settings beside the address, and with its own limits unless some are given. */
+export async function startPages(t: Until, env: Record<string, string>, limits?: Partial<Limits>): Promise<Running & { pid: number }> {
   const port = await freePort();
-  const child = spawn(DOOR_PROGRAM, ['pages'], { env: { CHARTER_PAGES_ADDRESS: `127.0.0.1:${port}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(DOOR_PROGRAM, ['pages', ...(limits ? testLimits(limits) : [])], { env: { CHARTER_PAGES_ADDRESS: `127.0.0.1:${port}`, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
   let error = '';
   child.stderr.on('data', (part: Buffer) => { error += part.toString(); });
   const ended = once(child, 'close');
@@ -61,7 +79,7 @@ export async function startPages(t: Until, env: Record<string, string>): Promise
   t.after(stop);
   // It says so once it listens.
   await Promise.race([once(child.stdout, 'data'), ended.then(([status]) => { throw new Error(`charter-door ended with ${String(status)}: ${error}`); })]);
-  return { port, stop };
+  return { port, stop, pid: child.pid! };
 }
 
 /** The door in TypeScript on 127.0.0.1, with the same website and page as `startPages` has from these settings, and with stand-ins for the rest. */
