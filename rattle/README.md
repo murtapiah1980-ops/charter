@@ -1081,10 +1081,18 @@ the end of a torn file; and that answers stay the same with a full disk, a folde
 
 `src/rattle-door/visitors.test.ts` has 500 slow connections at once: the program never has more than 128 of them, a page comes within 2 seconds of the end of their time, and threads and open files are then as many
 as before. `src/rattle-door/soak.sh` is a longer run, in such a container, with 640 requests a second of which one in ten is hostile (`soak.ts` lists them). It fails on one
-wrong answer, on a broken line in the two files of the log that are there at the end (those before are gone by then), on a thread or file that is left, and if the highest memory of the last third of the time is more than 10% above that of the middle third. 20 minutes of it on 26 December 2026: 691,051 right
-requests and 76,949 hostile ones, 0 wrong, and none without an answer. The highest of each third was 22,452, 22,848 and 23,240 kB, and of single moments 35,192 kB. That was the program
-before a redirect was sent in parts. With it, and with such redirects among the hostile, 5 minutes on the same day: 172,994 right requests and 19,005 hostile ones, 0 wrong and none without an answer; thirds of 21,764, 22,352 and
-23,672 kB, and 37,168 kB at most.
+wrong answer, on a broken line in the two files of the log that are there at the end (those before are gone by then), on a thread or file that is left, and if the highest memory of the last third of the time is more than 10% above that of the middle third. Two runs on 26 December 2026:
+
+| | 20 minutes with 1 CPU | 5 minutes with half a CPU, as in service |
+|---|---|---|
+| Right requests, and hostile ones | 691,258 and 76,738 | 172,848 and 19,150 |
+| Wrong answers | 0 | 0 |
+| Right requests without an answer | 0 | 0 |
+| The program's own memory, highest of a minute | 10.3 to 10.4 MB from the 7th minute on | 10.2 MB in the 5th |
+| The container's, highest of each third | 24,128, 24,080 and 24,156 kB | 22,568, 23,784 and 23,876 kB |
+| The container's, highest of a moment | 36.5 MB of 64 | 36.5 MB of 64 |
+
+A hostile request may well end without an answer: that is not counted.
 
 ### Where the pages differ
 
