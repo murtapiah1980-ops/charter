@@ -4,7 +4,7 @@ import { after, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request, type IncomingHttpHeaders } from 'node:http';
 import { connect as connectTwo } from 'node:http2';
 import { connect, type AddressInfo, type Socket } from 'node:net';
@@ -228,7 +228,7 @@ for (const [method, path, status] of KINDS) {
     const { port, pages } = await start(t);
     // One that Caddy has a connection to already, and then one without.
     await ask(port, method, path);
-    process.kill(pages.pid, 'SIGSTOP');
+    await freeze(pages.pid);
     const it = await ask(port, method, path);
     assert.deepEqual([it.status, isDoor(it)], [200, true]);
     const next = await ask(port, method, path);
@@ -272,6 +272,16 @@ test('slow visitors hold the pages program and hundreds more ask: a tick at the 
   t.diagnostic(`200 ticks: ${quiet.median.toFixed(1)} ms in the middle and ${quiet.slowest.toFixed(1)} at most when it is quiet, ${crowd.median.toFixed(1)} and ${crowd.slowest.toFixed(1)} with the crowd`);
   assert.ok(crowd.median < quiet.median + 25, `${crowd.median} ms, and ${quiet.median} when it is quiet`);
 });
+
+/** Stops the program, and waits until each of its threads has stopped: one that has not yet could begin an answer, and the rest of that would not come. */
+async function freeze(pid: number): Promise<void> {
+  process.kill(pid, 'SIGSTOP');
+  const isStopped = (thread: string): boolean => / \(.*\) T /.test(readFileSync(`/proc/${pid}/task/${thread}/stat`, 'utf8'));
+  for (let n = 0; !readdirSync(`/proc/${pid}/task`).every(isStopped); n++) {
+    assert.ok(n < 500, 'the program did not stop');
+    await sleep(10);
+  }
+}
 
 /** Waits until the pages program answers this again. */
 async function backTo(port: number, limit: number, method: string, path: string, status: number): Promise<void> {
