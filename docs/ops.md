@@ -20,6 +20,7 @@ change (the toon2 host, the door's Solana channel, the payer service) and stay a
 | outside usage (`charter-usage-check.sh`) | the Hetzner box, in `charter-ops.timer` | every 5 min | Telegram DM to Drew, one per event |
 | Charter's X account (`charter-social`, container) | the Hetzner box, beside `charter-door` | loops every 5 and 10 min, Telegram bot always on | its own Telegram bot to Drew: every post, reply, drop and loop error |
 | the Rattle host and its collector (`charter-host-watch.sh`, "The watch on the Rattle host") | each server that was switched to it, `charter-host-watch.service` of the user `charter` | every 15 s | Telegram DM to Drew, once down, once back, for each key on its own |
+| the website in Rattle (`charter-pages`, container), and `charter-pages-check.sh` ("The pages in Rattle") | the Hetzner box, beside `charter-door` | always on; the check every 5 min, in `charter-ops.timer` | Telegram DM to Drew, once down, once back, for the keys `pages`, `pages-restart` and `pages-differs` each on its own |
 | home watch (`charter-home-watch.sh`) | the `toon2` VM, user timer `charter-home-watch.timer` | every 5 min | Telegram DM to Drew: a late tick, a lapse, a recovery |
 
 **One door for one data folder.** The image starts the door under `flock` on `/data/door.lock`, held for as long
@@ -77,8 +78,9 @@ milliseconds, user agent, the referrer's host, a code for the visitor, and wheth
 IP, the query string or the body. Past 5 MiB the file rolls to `requests.jsonl.1`, one old file kept.
 `CHARTER_REQUEST_LOG=off` in door.env turns it off. The canary's own requests are in there too.
 
-`charter-door pages`, the website in Rattle, keeps the same lines in a file of its own, `requests-pages.jsonl`, and `requests-pages.jsonl.1`, in the folder
-that `CHARTER_PAGES_LOG_DIR` names. Whoever answered a request has its line, so read both.
+`charter-door pages`, the website in Rattle, keeps the same lines in a file of its own, `requests-pages.jsonl`, and `requests-pages.jsonl.1`, in
+`/root/charter-pages/log`. Whoever answered a request has its line, so read both. Its container's own health check adds a `/robots.txt` with no user agent every 30 seconds, and
+`charter-pages-check.sh` an `/agents` to both logs every 5 minutes.
 
 - **Lines of `requests-pages.jsonl` can be missing.** Under more load than the disk takes, or on a full disk, it drops lines rather than wait. It says how many in its own output:
   `charter-door pages: 12 lines of the request log were dropped`. If the folder can't be written, it drops every line, and says so in the same way. The lines that wait when the program is stopped, at most 500 and as
@@ -86,16 +88,79 @@ that `CHARTER_PAGES_LOG_DIR` names. Whoever answered a request has its line, so 
 - **A visitor's code, `v`, can't be matched between the two logs.** Each program makes it with a secret of its own, which is another each day and after each start. So one visitor has one code in each, and to count
   the visitors of both together counts most of them twice.
 
-On the box, with the folder of the second in `PAGES`:
+On the box:
 
 ```bash
-PAGES=<the folder of CHARTER_PAGES_LOG_DIR>
+PAGES=/root/charter-pages/log
 jq -r '.ua // "(none)"' /root/charter-door/data/requests.jsonl "$PAGES"/requests-pages.jsonl | sort | uniq -c | sort -rn | head -20
 ```
 
 ```bash
 jq -r 'select(.paid or .p == "/v1/rent" or .p == "/openapi.json" or .p == "/llms.txt") | [.t,.m,.p,.s,.paid,.ua] | @tsv' /root/charter-door/data/requests.jsonl "$PAGES"/requests-pages.jsonl | sort | tail -40
 ```
+
+## The pages in Rattle
+
+The container `charter-pages` (compose `deploy/pages/docker-compose.yml`, image built from the repo root) serves the website with `charter-door pages` (`rattle/README.md`, "charter-door"). It is on
+`relay_deploy_net` beside `charter-door` and publishes no port. It has 64 MiB, half a CPU, a read-only file system, and no key, no secret and none of the door's data. Its one folder is
+`/root/charter-pages/log`. It needs an x86-64 machine with AVX2: `grep -c avx2 /proc/cpuinfo` is not 0.
+
+**Who answers what** (`deploy/door/Caddy.snippet`). Caddy sends `GET` and `HEAD` of a page, and `GET`, `HEAD` and `OPTIONS` of `/v1/rattle-checks`, to `charter-pages`. The rest of `/v1`, `/mcp`,
+`/openapi.json`, `/moltbook`, every other method, and a request with a body go to `charter-door` as before. **If `charter-pages` does not answer, Caddy asks `charter-door` for the page.** For 10 seconds
+after that it asks `charter-door` at once. So what a visitor waits:
+
+| `charter-pages` is | The visitor who finds out | The others, for 10 s |
+|---|---|---|
+| stopped, not there, or full (128 connections) | some milliseconds | nothing |
+| frozen: takes the connection and says nothing | 2 seconds | nothing |
+| not reachable: the connection is not taken | 1 second | nothing |
+| killed in the middle of an answer | that answer is cut off; a reload gets the page | nothing |
+
+While it stays frozen or not reachable, whoever comes first after each 10 seconds waits again. `src/rattle-door/caddy.test.ts` has these cases but the third, with this snippet as it is.
+
+**To install** (each step with the owner's yes). As root on the box, with the merged tree at `/opt/charter`:
+
+```sh
+install -d -o 1000 -g 1000 -m 700 /root/charter-pages /root/charter-pages/log
+cd /opt/charter
+docker compose -f deploy/pages/docker-compose.yml build
+docker compose -f deploy/pages/docker-compose.yml up -d
+docker inspect -f '{{.State.Health.Status}}' charter-pages      # "healthy" within about 35 seconds
+```
+
+Compare it with the door that is live. The script is made on the Mac, and runs in the door's image, which has the website's files:
+
+```sh
+npx esbuild scripts/compare-pages.ts --bundle --platform=node --format=esm --outfile=compare-pages.mjs      # in the repo, then copy it to the box
+docker run --rm -i --network relay_deploy_net charter-door:local node --input-type=module - --other-file-times charter-pages:3702 charter-door:3701 < compare-pages.mjs
+```
+
+It has to end with `0 answers differ`. It writes about 1,500 lines to the door's request log. Then the check: `bash deploy/ops/install-box.sh`, and `charter-pages-check.sh` says three times `ok`. To see the alert, `docker stop charter-pages`,
+`charter-pages-check.sh --alert`, `docker start charter-pages`, and the same check again after 35 seconds. That sends four messages: down, back, started again, and with one more run, that this is over.
+
+Then Caddy, as the head of `Caddy.snippet` says. Other sites are in the same file: put the new text in place of the old one, from `(charter_door) {` to the end of the last Charter site, and compare the rest with the backup. The snippet defines
+`charter_answers`, `charter_pages` and `charter_door`, and nothing else that another site could see. `caddy validate` before the reload.
+
+**To update the website**, build both images from the same tree before either is started again:
+
+```sh
+docker compose -f deploy/door/docker-compose.yml build charter-door && docker compose -f deploy/pages/docker-compose.yml build
+docker compose -f deploy/door/docker-compose.yml up -d charter-door && docker compose -f deploy/pages/docker-compose.yml up -d
+```
+
+A door deployed alone leaves the old website in charge, and `pages-differs` says so if `/agents` changed. Built one after the other, both have the files with the same times, so an ETag is the same from both.
+
+**One program for one log folder.** At its start the program cuts off a last line that is not whole, which could be one that another is writing. `up` stops the old container before it starts the new one. Do not use `docker compose run` with this service.
+
+**When an alert comes.** Visitors still get their pages, so nothing is urgent.
+
+- `pages`: `docker ps -a --filter name=charter-pages`, `docker logs --tail 20 charter-pages`. It says why it does not start: a setting, a file, its folder. `unhealthy` and running: its places were taken for over 90 seconds (many slow visitors), or it hangs.
+  `docker restart charter-pages` ends both, and sends `pages-restart` once.
+- `pages-restart`: it ended and Docker started it again. `dmesg | grep -i oom` says whether for its memory. It is over at the next look, 5 minutes later. If it comes again and again, take it out as below.
+- `pages-differs`: the two were not built from the same tree, or one of them was not started again.
+
+**To go back.** The backup of the Caddyfile, written in place, and a reload: the door answers everything, as before. Or, with no change to Caddy, `docker stop charter-pages`: the door answers for it, and `pages` alerts. To take it out for good, go back in Caddy first,
+then `docker compose -f deploy/pages/docker-compose.yml down` and `mv /root/charter-pages /root/charter-pages.old`. Without that folder the check says that it is not installed.
 
 ## Daily spend (headroom retired)
 
