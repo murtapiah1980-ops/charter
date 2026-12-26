@@ -100,6 +100,21 @@ async function isFreeAfter(port: number, mostMs: number): Promise<number> {
   return Date.now() - begun;
 }
 
+/**
+ * A `held` one that has the place and asked for this. The one before it sees its connection end a moment before its place is free again, so this may be refused at first.
+ */
+async function served(t: TestContext, port: number, asked: Asked): Promise<Client> {
+  for (let n = 0; n < 100; n++) {
+    const one = await open(t, port, true);
+    one.socket.write(written(asked));
+    const isRefused = one.ended.then(() => true);
+    while (one.bytes() === 0) if (await Promise.race([isRefused, sleep(5).then(() => false)])) break;
+    if (one.bytes() > 0) return one;
+    await sleep(10);
+  }
+  throw new Error('no place');
+}
+
 test('with every connection taken the next is closed with no byte, and one is served again when a place is free', { skip }, async (t) => {
   // The real limit.
   const { port } = await start(t);
@@ -117,6 +132,8 @@ test('with every connection taken the next is closed with no byte, and one is se
   await all[5]!.ended;
   assert.equal(all[5]!.text().split('HTTP/1.1 200 ').length, 3);
   await isFreeAfter(port, 2000);
+  // As in `served`.
+  await sleep(100);
   assert.equal((await ran(['health', String(port)], {})).status, 0);
 });
 
@@ -206,8 +223,7 @@ test('who takes its time, or says early that it sends no more, gets all of it, a
   assert.ok((await restOf(late)) > MIDDLE);
   await isFreeAfter(port, 1000);
   for (const asked of [middle, large]) {
-    const one = await open(t, port, true);
-    one.socket.write(written(asked));
+    const one = await served(t, port, asked);
     await sleep(300);
     assert.equal(await tried(port), 'nothing');
     one.socket.resetAndDestroy();

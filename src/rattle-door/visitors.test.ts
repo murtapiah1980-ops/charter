@@ -120,12 +120,18 @@ test('a connection holds no more for each request that was logged', { skip }, as
   // One after another, so that each line is written alone. They stay open.
   const all = await Promise.all(Array.from({ length: 10 }, async () => {
     const socket = connect(port, '127.0.0.1');
+    // The program is stopped before this is closed, which may reset it.
+    socket.on('error', () => {});
     t.after(() => socket.destroy());
+    let got = '';
+    socket.on('data', (part: Buffer) => { got += part.toString('latin1'); });
     for (let i = 0; i < REAL.requests - 1; i++) {
       // Each connection has by then what it takes to have one.
       if (i === 100) before = Math.max(before, has(pid).kB);
+      got = '';
       socket.write('GET /robots.txt HTTP/1.1\r\nHost: a.example\r\n\r\n');
-      await once(socket, 'data');
+      // An answer may come in parts.
+      while (!got.endsWith('\r\n\r\na')) await once(socket, 'data');
     }
     return socket;
   }));
@@ -158,6 +164,8 @@ test('clients who ask very often, with heads of many lengths, take no more memor
   };
   const statuses = await Promise.all(Array.from({ length: REAL.connections }, async () => {
     const socket = connect(port, '127.0.0.1');
+    // The program is stopped before this is closed, which may reset it.
+    socket.on('error', () => {});
     t.after(() => socket.destroy());
     let got = '';
     socket.on('data', (part: Buffer) => { got += part.toString('latin1'); });
@@ -178,6 +186,8 @@ test('an answer that repeats a long target does not grow what a connection has',
   const { port, pid } = await start(t);
   const all = await Promise.all(Array.from({ length: REAL.connections }, async () => {
     const socket = connect(port, '127.0.0.1');
+    // The program is stopped before this is closed, which may reset it.
+    socket.on('error', () => {});
     t.after(() => socket.destroy());
     await once(socket, 'connect');
     return socket;
