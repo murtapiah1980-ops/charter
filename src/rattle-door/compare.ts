@@ -1,6 +1,8 @@
 // Sends the same requests to two servers and says where their answers differ. Over raw sockets, since `fetch` and `node:http` would tidy a path first, and hide
 // what a server sends beside the answer.
+import { readdirSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
+import { join } from 'node:path';
 
 export interface Asked {
   method: string;
@@ -77,3 +79,22 @@ export async function compare(a: string, b: string, requests: Asked[]): Promise<
   }));
   return found;
 }
+
+/** The names of the files of a built website. */
+export const filesOf = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).filter((name) => statSync(join(dir, name)).isFile()).sort();
+
+/** The targets that lead to these files, and to those that come by another name. */
+export const everyFile = (files: string[]): string[] => [
+  ...files.flatMap((file) => [`/${file}`, ...(file.endsWith('.html') ? [`/${file.slice(0, -5)}`] : [])]),
+  '/', '/?a=b', '/v1/rattle-checks', '/v1/rattle-checks?a', ...['x402list.txt', 'sealkeeper-claim.txt', 'agent-registration.json'].map((name) => `/.well-known/${name}`),
+];
+
+/** What a path may have that one server reads in another way than the next. */
+const odd = ['..', '%2e%2e', '%2E.', '.', '%2e', '...', '%2f', '%5c', '..%5c', '..\\', '%00', '%', '%2', '%zz', '%ff', '%c3%a9', '%ed%a0%80', '%c0%af', '%25', '%252e%252e', '', '/', '.git', '%2egit', '.env', '~', ';a', ':', '%20', '%0a', '%0d%0aX:%20y', '+', '*'];
+/** Paths that nobody links to. Some of them do lead to a page. */
+export const HOSTILE_PATHS = [
+  ...odd.flatMap((one) => [`/${one}`, `/${one}/`, `/${one}/index.html`, `/fonts/${one}`, `/fonts/${one}/LICENSE`, `/index.html${one}`, `/index.html/${one}`, `/agents${one}`, `/x/${one}/${one}/agents`, `/${one}rattle-checks.json`]),
+  ...['/index.html/', '/agents/', '/agents.html/', '/robots.txt/', '/robots.txt/x', '/INDEX.HTML', '/Agents', '/AGENTS.html', '/Fonts', '/fonts/license', '/etc/passwd', '/../../../../etc/passwd', '/..%2f..%2f..%2fetc%2fpasswd', '/package.json', '/../package.json'],
+  ...['/.well-known/X402LIST.TXT', '/.WELL-KNOWN/x402list.txt/', '/.well-known//x402list.txt', '/./.well-known/x402list.txt', '/.well-known%2fx402list.txt', '/%2ewell-known/x402list.txt', '/.well-known/x402list.txt//', '/V1/Rattle-Checks', '/v1/rattle-checks/', '/v1/rattle-checks//', '/v1//rattle-checks', '/v1/rattle%2dchecks', '//v1/rattle-checks', '/v1/../agents', '/v1/%ff'],
+  `/${'a'.repeat(8000)}`, `/${'a/'.repeat(4000)}`, `/${'../'.repeat(2600)}agents`, `/${'./'.repeat(4000)}agents`, `/${'%61'.repeat(2600)}`, `/${'/'.repeat(8000)}agents`,
+];

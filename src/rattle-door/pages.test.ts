@@ -1,14 +1,15 @@
 // The website in Rattle against the door in TypeScript: the same requests to both, on the same files.
 import { after, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { cpSync, mkdirSync, readdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { coreRunsHere, seeded } from '../door/test-core.js';
 import { freePort } from '../rattle-base/serve.js';
-import { ask, compare, read, sent, written, type Answered, type Asked } from './compare.js';
+import { ask, compare, everyFile, filesOf, HOSTILE_PATHS, read, sent, written, type Answered, type Asked } from './compare.js';
 import { folder, ran, startDoor, startPages, testLimits, website } from './programs.js';
 
 const skip = coreRunsHere();
@@ -36,7 +37,6 @@ const both = (): Promise<Both> => (shared ??= website(file).then((dir) => start(
 
 const get = (target: string, ...headers: [string, string][]): Asked => ({ method: 'GET', target, headers });
 const header = (it: Answered, name: string): string | undefined => it.headers.find(([one]) => one === name)?.[1];
-const filesOf = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).filter((name) => statSync(join(dir, name)).isFile()).sort();
 
 /** That both give the same answers, and that they are the ones that are meant. */
 async function same({ theirs, ours }: Both, requests: [Asked, status: number][]): Promise<void> {
@@ -48,8 +48,7 @@ test('every file of web/dist', { skip }, async () => {
   const at = await both();
   const files = filesOf(at.dir);
   assert.ok(files.length > 25, files.join());
-  const targets = files.flatMap((file) => [`/${file}`, ...(file.endsWith('.html') ? [`/${file.slice(0, -5)}`] : [])]);
-  targets.push('/', '/?a=b', '/v1/rattle-checks', '/v1/rattle-checks?a', ...['x402list.txt', 'sealkeeper-claim.txt', 'agent-registration.json'].map((name) => `/.well-known/${name}`));
+  const targets = everyFile(files);
   await same(at, targets.flatMap((target): [Asked, number][] => [[get(target), 200], [{ method: 'HEAD', target }, 200]]));
   // What the numbers rest on: the bytes are those of the file, and a type is not guessed.
   const page = await ask(at.ours, get('/agents'));
@@ -238,16 +237,9 @@ test('ranges', { skip }, async () => {
 
 test('400 hostile paths', { skip }, async () => {
   const at = await both();
-  const odd = ['..', '%2e%2e', '%2E.', '.', '%2e', '...', '%2f', '%5c', '..%5c', '..\\', '%00', '%', '%2', '%zz', '%ff', '%c3%a9', '%ed%a0%80', '%c0%af', '%25', '%252e%252e', '', '/', '.git', '%2egit', '.env', '~', ';a', ':', '%20', '%0a', '%0d%0aX:%20y', '+', '*'];
-  const paths = [
-    ...odd.flatMap((one) => [`/${one}`, `/${one}/`, `/${one}/index.html`, `/fonts/${one}`, `/fonts/${one}/LICENSE`, `/index.html${one}`, `/index.html/${one}`, `/agents${one}`, `/x/${one}/${one}/agents`, `/${one}rattle-checks.json`]),
-    ...['/index.html/', '/agents/', '/agents.html/', '/robots.txt/', '/robots.txt/x', '/INDEX.HTML', '/Agents', '/AGENTS.html', '/Fonts', '/fonts/license', '/etc/passwd', '/../../../../etc/passwd', '/..%2f..%2f..%2fetc%2fpasswd', '/package.json', '/../package.json'],
-    ...['/.well-known/X402LIST.TXT', '/.WELL-KNOWN/x402list.txt/', '/.well-known//x402list.txt', '/./.well-known/x402list.txt', '/.well-known%2fx402list.txt', '/%2ewell-known/x402list.txt', '/.well-known/x402list.txt//', '/V1/Rattle-Checks', '/v1/rattle-checks/', '/v1/rattle-checks//', '/v1//rattle-checks', '/v1/rattle%2dchecks', '//v1/rattle-checks', '/v1/../agents', '/v1/%ff'],
-    `/${'a'.repeat(8000)}`, `/${'a/'.repeat(4000)}`, `/${'../'.repeat(2600)}agents`, `/${'./'.repeat(4000)}agents`, `/${'%61'.repeat(2600)}`, `/${'/'.repeat(8000)}agents`,
-  ];
   // A space would end the target, and what came after it would not be asked for.
-  for (const path of paths) assert.ok(/^\/[\x21-\x7e]*$/.test(path), path);
-  const targets = [...new Set(paths)].flatMap((path) => [path, `${path}?a=../b%00&c="`]);
+  for (const path of HOSTILE_PATHS) assert.ok(/^\/[\x21-\x7e]*$/.test(path), path);
+  const targets = [...new Set(HOSTILE_PATHS)].flatMap((path) => [path, `${path}?a=../b%00&c="`]);
   assert.ok(targets.length >= 400, String(targets.length));
   assert.deepEqual(await compare(at.theirs, at.ours, targets.map((target) => get(target))), []);
   // Not all of them are 404, and none gives anything but a page.
@@ -256,6 +248,33 @@ test('400 hostile paths', { skip }, async () => {
   const count = (status: number): number => answers.filter((it) => it === status).length;
   assert.ok(count(200) > 20 && count(301) > 20 && count(404) > 200, `${count(200)} ${count(301)} ${count(404)}`);
   assert.equal(count(200) + count(301) + count(404), answers.length);
+});
+
+test('scripts/compare-pages.ts says whether two servers give the same', { skip }, async (t) => {
+  const at = await both();
+  const script = async (...args: string[]): Promise<{ status: number | null; output: string }> => {
+    const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../../scripts/compare-pages.ts', import.meta.url)), ...args], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.on('data', (part: Buffer) => { output += part.toString(); });
+    const [status] = (await once(child, 'close')) as [number | null];
+    return { status, output };
+  };
+  const alike = await script(at.theirs, at.ours, at.dir);
+  assert.equal(alike.status, 0, alike.output);
+  assert.match(alike.output, /^\d{4} requests: 0 answers differ, and 0 only in ETag or Last-Modified\n$/);
+  // The same files with other times, as in an image that was built apart.
+  const dir = join(folder(t), 'dist');
+  cpSync(at.dir, dir, { recursive: true });
+  for (const name of filesOf(dir)) execFileSync('touch', ['-d', '2026-01-02T03:04:05Z', join(dir, name)]);
+  const other = await startPages(t, { CHARTER_PAGES_DIR: dir, CHARTER_RATTLE_PAGE: 'on' });
+  const apart = await script(at.theirs, `127.0.0.1:${other.port}`, at.dir);
+  assert.deepEqual([apart.status, /: 0 answers differ, and [1-9]\d* only in/.test(apart.output)], [1, true], apart.output);
+  assert.equal((await script('--other-file-times', at.theirs, `127.0.0.1:${other.port}`, at.dir)).status, 0);
+  // Without the page /rattle.
+  const less = await startPages(t, { CHARTER_PAGES_DIR: dir });
+  const wrong = await script('--other-file-times', at.theirs, `127.0.0.1:${less.port}`, at.dir);
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.output, /^GET \/rattle\n/m);
 });
 
 test('3,000 random requests', { skip }, async () => {
