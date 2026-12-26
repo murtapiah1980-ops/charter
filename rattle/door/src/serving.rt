@@ -1,0 +1,153 @@
+//! The server of the pages. It stands behind Caddy: a thread for each connection, and requests one after another on it.
+//!
+//! It is not `serve` of base/http/server.rt, for three things. That one writes `Content-Length: 0` with a 304, and a cache may take that for the length of the page
+//! that it has. It refuses a head with a byte over 0x7e in a value, which browsers do send, and it has one limit of time for a whole answer, while a visitor with a slow line may
+//! need longer for a script. The rest is as there, and made of the same parts.
+//!
+//! Nobody here has a use for a body, so none is read: the answer is sent, and the connection closes. No contract speaks of any of this.
+
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::thread::{self, Builder};
+use std::time::Duration;
+
+use crate::base::http::body::{Length, length_of};
+use crate::base::http::head::write_response;
+use crate::base::http::relay::{self, Waits};
+use crate::base::http::server::{Answer, Bad, Place, STACK, linger, next_request, says};
+use crate::files::Files;
+use crate::pages;
+
+const CONNECTIONS: usize = 128;
+/// As `Limits::usual` of base/http/server.rt. Caddy keeps a connection for 2 minutes, so that it is the one to close.
+const HEAD_MS: u64 = 10000;
+const IDLE_MS: u64 = 125000;
+const REQUESTS: u64 = 1000;
+/// How long the thread that accepts may take to say that there is no place, and how long it waits after `accept` failed.
+const AT_ONCE_MS: u64 = 10;
+const PAUSE_MS: u64 = 100;
+
+/// Of an answer the client has to take something every 30 seconds, and 8 KiB a second on average, with 30 seconds more for pauses. Only `give` is used, which has no use for the first two.
+const WAITS: Waits = Waits { answer_ms: 30000, request_ms: 30000, taken_ms: 30000, least_rate: 8192, still_ms: 1000 };
+
+/// What there is to serve.
+#[derive(Drop)]
+pub struct Site {
+    pub files: Files,
+    /// Whether the page /rattle and its rows are public.
+    pub rattle_page: bool,
+}
+
+/// Answers until it is stopped.
+#[unconfined]
+pub fn serve(listener: TcpListener, site: Arc<Site>) {
+    let open = Arc::new(AtomicUsize::new(0));
+    loop {
+        let Ok((stream, _)) = listener.accept() else {
+            let _ = thread::try_sleep(Duration::from_millis(PAUSE_MS));
+            continue;
+        };
+        let Some(place) = Place::take(&open, CONNECTIONS) else {
+            if let Some(bytes) = whole(&Answer::error(503, "capacity")) {
+                let _ = relay::put(&stream, bytes.as_slice(), AT_ONCE_MS);
+            }
+            continue;
+        };
+        let site = site.clone();
+        // One that is refused a thread is dropped, and its place is free again.
+        let _ = Builder::new().stack_size(STACK).spawn(move || {
+            converse(&site, &stream);
+            drop(stream);
+            drop(place);
+        });
+    }
+}
+
+/// Answers the requests of one connection.
+#[unconfined]
+fn converse(site: &Site, stream: &TcpStream) {
+    if stream.set_nodelay(true).is_err() {
+        return;
+    }
+    // What came and was not taken yet.
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut left = REQUESTS;
+    loop {
+        let request = match next_request(stream, &mut buffer, HEAD_MS) {
+            Ok((request, _)) => request,
+            Err(Bad::Gone) => return,
+            Err(_) => {
+                let _ = send(stream, &Answer::error(400, "bad_request"), false, true);
+                return;
+            }
+        };
+        let is_head = request.method.as_str() == "HEAD";
+        let has_body = match length_of(request.headers.as_slice(), usize::MAX) {
+            Ok(length) => !matches!(length, Length::None | Length::Fixed(0)),
+            Err(_) => {
+                let _ = send(stream, &Answer::error(400, "bad_request"), is_head, true);
+                return;
+            }
+        };
+        left = left.saturating_sub(1);
+        let closes = has_body || left == 0 || request.is_old || says(request.headers.as_slice(), b"connection", b"close");
+        let answer = pages::answer(&site.files, site.rattle_page, &request);
+        if !send(stream, &answer, is_head, closes) || closes {
+            return;
+        }
+        // While it waits it holds nothing of what was asked, nor what the allocator kept of it for this thread.
+        drop(request);
+        drop(answer);
+        std::alloc::release_kept();
+        if !relay::waits_for_next(stream, &mut buffer, IDLE_MS) {
+            return;
+        }
+    }
+}
+
+/// Sends an answer, and `{"error":"internal"}` in its place if its head can't be written. If it is the last one the client gets a while to read it. False if the client did not take it.
+#[unconfined]
+fn send(stream: &TcpStream, answer: &Answer, is_head: bool, closes: bool) -> bool {
+    let is_sent = match head_of(answer, closes) {
+        Some(head) => relay::give(stream, head.as_slice(), if is_head { &[] } else { answer.body.as_slice() }, WAITS, &|| true),
+        None => match whole(&Answer::error(500, "internal")) {
+            Some(bytes) => {
+                let _ = relay::give(stream, bytes.as_slice(), &[], WAITS, &|| true);
+                false
+            }
+            None => false,
+        },
+    };
+    if closes && is_sent {
+        linger(stream);
+    }
+    is_sent
+}
+
+/// The bytes of an answer that is the last of its connection.
+fn whole(answer: &Answer) -> Option<Vec<u8>> {
+    let mut out = head_of(answer, true)?;
+    out.extend_from_slice(answer.body.as_slice());
+    Some(out)
+}
+
+/// The head of an answer. None if `write_response` refuses its status or a header. With a 204 or a 304 it says no length, since they have no body, and in a 304 it would be taken for
+/// that of the page.
+fn head_of(answer: &Answer, closes: bool) -> Option<Vec<u8>> {
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    for (name, value) in &answer.headers {
+        headers.push((name.as_str(), value.as_str()));
+    }
+    if closes {
+        headers.push(("Connection", "close"));
+    }
+    let head = write_response(answer.status, headers.as_slice(), answer.body.len())?;
+    if answer.status != 204 && answer.status != 304 {
+        return Some(head);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(head.as_slice().strip_suffix(b"Content-Length: 0\r\n\r\n")?);
+    out.extend_from_slice(b"\r\n");
+    Some(out)
+}
