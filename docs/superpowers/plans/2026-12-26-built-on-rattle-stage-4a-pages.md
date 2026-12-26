@@ -77,11 +77,11 @@ Ships in one pull request with Task 2, from a branch `fix/door-before-stage-4` c
 **Files:** Create `src/door/late-settle.ts`, `src/door/late-settle.test.ts`. Modify `src/door/server.ts` (`booked`, `tickGuard`, `DoorDeps`), `src/door/main.ts`, `src/x402/seller.ts` (the USDC read), `docs/ops.md`. Test also in `src/door/server.test.ts`.
 
 **Interfaces:**
-- `export interface LateQuestion { payment: PaymentId; validBefore: number; value: bigint }`: `value` is the amount that the authorization signs, read from the payment header; 0n for a channel.
+- `export interface LateQuestion { payment: ExactPaymentId }`: with `validBefore` and `value`, the amount that the authorization signs, read from the payment header.
 - `export type Went = 'paid' | 'not_paid' | 'unknown'`
-- `export interface LateAnswer { went: Went; tx?: string }`: `tx` is the transaction, for an `exact` payment that arrived.
+- `export interface LateAnswer { went: Went; tx?: string; why?: string }`: `tx` is the transaction of a payment that arrived; `why` is the last failed read, by `errorReason`, for the log line of an `unknown`.
 - `export type Arrival = { state: 'arrived'; tx: string } | { state: 'gone' } | { state: 'none' }`
-- `export function lateSettle(d: { arrived: (from: string, nonce: string, value: bigint) => Promise<Arrival>; charged: (channelId: string) => Promise<bigint | undefined>; now: () => number; wait: (ms: number) => Promise<void> }): (q: LateQuestion) => Promise<LateAnswer>`
+- `export function lateSettle(d: { arrived: (from: string, nonce: string, value: bigint) => Promise<Arrival>; now: () => number; wait: (ms: number) => Promise<void> }): (q: LateQuestion) => Promise<LateAnswer>`
 - `DoorDeps.lateSettle?: (q: LateQuestion) => Promise<LateAnswer>`. Without it the door does as today.
 - `seller.ts`: `export function usdcArrival(chain: UsdcLogs, payTo: string): (from: string, nonce: string, value: bigint) => Promise<Arrival>`, where `UsdcLogs` is the small part of a viem client that it reads by, so that a test can stand in for it.
 
@@ -93,7 +93,9 @@ What `usdcArrival` says:
 
 **It does not use `eth_getLogs`:** the door's default endpoint, `https://mainnet.base.org`, refuses that call (429 at each of more than ten tries from two addresses, 2026-12-26). It answers `eth_call` at a block up to 600 back, and `eth_getBlockReceipts` (both tried the same day). So: read the latest block's number, ask the state at that block, and if it is true, find by halving the first of the last 600 blocks at which it is true, then read that block's receipts. Each read names its block by number. A used nonce by itself says nothing of where the money went, so it alone never gives `arrived`.
 
-Rules: an `exact` payment is asked about at once and then every 5 seconds. `arrived` gives `paid` with its `tx`, and `gone` gives `not_paid`, both at once. `none` gives `not_paid` only when it was read at least 30 seconds after `validBefore`. Reads that fail are tried again. **Every question ends 10 minutes after it began,** with `unknown` if nothing else came, whatever `validBefore` says. A voucher or deposit is `paid` when the channel's record has been charged at least `maxClaimable`, else `not_paid`, asked once.
+Rules: an `exact` payment is asked about at once and then every 5 seconds. `arrived` gives `paid` with its `tx`, and `gone` gives `not_paid`, both at once. `none` gives `not_paid` only when it was read at least 30 seconds after `validBefore`. Reads that fail are tried again. **Every question ends 10 minutes after it began,** with `unknown` if nothing else came, whatever `validBefore` says. **Only an `exact` payment is asked about.** A channel's voucher or deposit is booked at once as today: the record is charged only by a settle that succeeded, so it can't tell a lost answer from no payment.
+
+**The day's cap counts what is undecided:** `overCap()` adds the amounts of the open questions to `unpaidToday`, until each is booked as an hour or a loss.
 
 - [ ] **Step 1: Write the failing tests** in `late-settle.test.ts`, with a clock of their own:
   - `arrived on the first read: paid with its tx, after one read`.
@@ -102,12 +104,14 @@ Rules: an `exact` payment is asked about at once and then every 5 seconds. `arri
   - `none: not_paid, and no earlier than 30 seconds after validBefore`.
   - `reads that throw are tried again`; `no read answers for 10 minutes: unknown`; `a validBefore years away: unknown after 10 minutes`.
   - `usdcArrival` in `src/x402/seller.test.ts`: the right pair of logs is `arrived`; a cancelled nonce, a transfer to another address, one of another value, one by another payer, a right transfer that is not directly after, a right one in another transaction, and a nonce used before the 600 blocks are each `gone`; an unused nonce is `none`, after one state read; the block is found when it is the first, the last and any one between; a read that fails, or a block without the log that its state promises, rejects; and never `eth_getLogs`.
-  - `a channel charged up to maxClaimable is paid; one below it, or with no record, is not_paid`.
+  - `the last read's error is in the answer's `why` when it ends unknown`.
 - [ ] **Step 2: Write the failing tests** in `server.test.ts`, with the stub gate's `settle` throwing `facilitator_timeout` and a `lateSettle` that the test answers:
   - `paid: the hour is booked, no loss is, and the lease is not stopped`: `ticksPaidByRenter` 1, `losses` 0n, the tx is in `tick-txs.jsonl`, and tick 1 is accepted.
   - `not_paid: a loss of kind settle_failed_transient, and the lease is stopped`, as today.
   - `unknown: the same as not_paid, and an error is logged with the words "payment undecided"`.
   - `while undecided, a tick for that lease is 503 retry_later, and one for another lease is served`.
+  - `a channel's voucher or deposit asks nobody, and is booked as today`.
+  - `undecided hours count toward the day's cap`: with every settle lost and no answer yet, as many hosts are paid as without `lateSettle`, and the next is 503 `capacity`; after `paid` the room is back, after `not_paid` it is counted once.
   - `a refusal that is the payer's fault asks nobody`: `invalid_exact_evm_signature` books `settle_failed` at once.
   - `the referral's share and the resident's count follow a late yes once`.
 - [ ] **Step 3: Run** `node --test --import tsx src/door/late-settle.test.ts src/door/server.test.ts`. Expected: FAIL, no module `late-settle.js`.
