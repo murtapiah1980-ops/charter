@@ -173,7 +173,7 @@ A door deployed alone leaves the old website in charge, and `pages-differs` says
 - `pages-restart`: it ended and Docker started it again. `dmesg | grep -i oom` says whether for its memory. It is over at the next look, 5 minutes later. If it comes again and again, take it out as below.
 - `pages-differs`: it names up to three files. The two were not built from the same tree, or one of them was not started again: build and start both, as above. With `another answer to /rattle`, `CHARTER_RATTLE_PAGE` is not the same in `door.env` and in `deploy/pages/docker-compose.yml`.
 
-**To go back.** The backup of the Caddyfile, with the commands below: the door answers everything, as before. Or, with no change to Caddy, `docker stop charter-pages`: the door answers for it, and `pages` alerts. To take it out for good, go back in Caddy first,
+**To go back.** The backup of the Caddyfile, with the commands below: the door answers everything, as before. Or, with no change to Caddy, `docker stop charter-pages`: the door answers for it, and `pages` alerts. To take it out for good, go back in Caddy first, with the backup from the first install of `charter-pages`: a later one still has it (`grep -c charter-pages:3702 <backup>` must say 0),
 then `docker compose -f /opt/charter/deploy/pages/docker-compose.yml down` and `mv /root/charter-pages /root/charter-pages.old`. Without that folder the check says that it is not installed.
 
 ### Caddy on the box
@@ -184,7 +184,7 @@ place (`mv`, `sed -i`) is not seen in the container. Make the change in a copy, 
 ```sh
 cd /opt/toon-relay/deploy
 docker exec deploy-caddy-1 caddy version      # 2.8 or later, for `handle_errors` with codes
-BEFORE=Caddyfile.bak-$(date -u +%Y%m%d-%H%M)-pages; echo "$BEFORE"      # write the name down
+BEFORE=Caddyfile.bak-$(date -u +%Y%m%d-%H%M%S)-pages; echo "$BEFORE"      # write the name down
 cp -p Caddyfile "$BEFORE" && cp -p Caddyfile Caddyfile.new
 ```
 

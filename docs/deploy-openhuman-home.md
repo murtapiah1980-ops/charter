@@ -98,7 +98,8 @@ docker tag charter-hermes:pre-1116 charter-hermes:latest
 
 A home created meanwhile keeps running on the image it was created from until its next re-create. The
 door: `rm -rf /opt/charter && mv /opt/charter.bak-20261116-preopenhuman /opt/charter`, then the same
-`compose up -d --build charter-door`, and `charter-pages` with it, if it runs (docs/ops.md, "The pages in Rattle").
+`compose up -d --build charter-door`. That tree is older than `charter-pages` and can't build it. If it runs, `docker stop charter-pages`,
+and the door answers the pages, or go back in Caddy (docs/ops.md, "Caddy on the box").
 
 ## Not covered
 
