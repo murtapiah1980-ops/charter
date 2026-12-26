@@ -73,7 +73,7 @@ On the box, as in `docs/ops.md` ("Changing a price", step 3):
 ```bash
 cp -a /opt/charter /opt/charter.bak-20261116-preopenhuman
 # from the Mac, in the branch's tree: rsync without node_modules, dist, web/dist, .git, .superpowers, .worktrees; no --delete
-docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build charter-door
+docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build --wait charter-door
 # if charter-pages runs, it too, or the pages below stay the old ones: docs/ops.md, "The pages in Rattle", "To update the website"
 ```
 
