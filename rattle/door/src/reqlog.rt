@@ -9,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::mem;
 use std::net::Ipv6Addr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::sync::{Condvar, Mutex};
 use std::time::SystemTime;
 
@@ -507,12 +507,53 @@ impl Log {
         0
     }
 
+    /// The length of the file, once it ends in a whole line or has nothing. A line may be there in part if the program or the machine was stopped while it was written, and the next would
+    /// go on in it. No more than the last bytes are read, as many as are ever written at once. If they have no line feed the file is not cut, but gets one.
+    #[unconfined]
+    fn mended(&self, file: &File) -> io::Result<u64> {
+        let size = file.metadata()?.len();
+        if size == 0 {
+            return Ok(0);
+        }
+        // `file` is only for adding to its end.
+        let old = File::open(self.path.as_str())?;
+        let mut one = [0; 1];
+        old.read_exact_at(&mut one, size.saturating_sub(1))?;
+        if one == [b'\n'] {
+            return Ok(size);
+        }
+        let mut end = size;
+        while end > 0 && size.saturating_sub(end) < self.room.bytes as u64 {
+            let mut some = [0; LOOK];
+            let start = end.saturating_sub(LOOK as u64);
+            let count = usize::try_from(end.saturating_sub(start)).unwrap_or(0);
+            let Some((part, _)) = some.split_at_mut_checked(count) else { break; };
+            old.read_exact_at(part, start)?;
+            let torn = after_last_line(part);
+            if torn < count {
+                let whole = end.saturating_sub(torn as u64);
+                file.set_len(whole)?;
+                return Ok(whole);
+            }
+            end = start;
+        }
+        if end == 0 {
+            file.set_len(0)?;
+            return Ok(0);
+        }
+        let mut file = file;
+        if file.write(b"\n")? == 0 {
+            return Err(io::Error::from(ErrorKind::WriteZero));
+        }
+        Ok(size.saturating_add(1))
+    }
+
     /// Writes as many lines as the file has room for, or, if it has none for the first, into a new one. It gives how many bytes they have.
     #[unconfined]
     fn write_some(&self, text: &[u8]) -> io::Result<usize> {
         let path = self.path.as_str();
         let mut file = open(path)?;
-        let mut size = file.metadata()?.len();
+        let mut size = self.mended(&file)?;
         let first = up_to_line(text, 0);
         if size > 0 && size.saturating_add(first.len() as u64) > self.room.file as u64 {
             let mut old = path.to_string();
@@ -536,6 +577,9 @@ impl Log {
         Ok(written)
     }
 }
+
+/// What is read at once of the end of a file.
+const LOOK: usize = 8192;
 
 /// An empty text with room for so many bytes, or for none if there is no memory, and then every line is dropped.
 fn with_room(bytes: usize) -> Vec<u8> {

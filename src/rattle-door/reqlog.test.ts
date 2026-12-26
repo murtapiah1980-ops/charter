@@ -242,6 +242,31 @@ test('the file rolls once past 5 MiB, and one old file is kept', { skip }, async
   await lines(file, 1);
 });
 
+test('a file that ends in a part of a line is cut back to its last whole line', { skip }, async (t) => {
+  const whole = `${JSON.stringify({ p: '/before' })}\n`;
+  const cases: [there: string, kept: string][] = [
+    [`${whole}${whole}{"t":"2026-12-26T13:0`, whole + whole],
+    [`${whole}${'\0'.repeat(100_000)}`, whole],
+    ['{"t":"2026', ''],
+    [whole, whole],
+    // No line of this log is so long, and no more of the file is read. It is left there, and ended.
+    [`${whole}${'x'.repeat(300_000)}`, `${whole}${'x'.repeat(300_000)}\n`],
+  ];
+  for (const [there, kept] of cases) {
+    const dir = folder(t);
+    writeFileSync(join(dir, LOG), there);
+    const { port, file, said } = await start(t, dir);
+    for (let i = 0; i < 2; i++) assert.equal((await ask(`127.0.0.1:${port}`, robots())).status, 200);
+    for (let i = 0; i < 100 && linesOf(file).filter((line) => line.includes('robots.txt')).length < 2; i++) await sleep(20);
+    const got = readFileSync(file, 'utf8');
+    assert.equal(got.slice(0, kept.length), kept);
+    const added = got.slice(kept.length).split('\n');
+    assert.deepEqual([added.length, added.at(-1)], [3, '']);
+    for (const line of added.slice(0, -1)) assert.equal((JSON.parse(line) as RequestEntry).p, '/robots.txt');
+    assert.equal(said(), '');
+  }
+});
+
 test('a folder that can\'t be written does not change an answer', { skip: skip || (process.getuid?.() === 0 && 'root may write everything') }, async (t) => {
   const dir = folder(t);
   chmodSync(dir, 0o500);

@@ -71,6 +71,27 @@ test('folders, and what is not there', { skip }, async () => {
   ]);
 });
 
+test('a folder with a target as long as a head may have, whose answer is up to six times as long', { skip }, async () => {
+  const at = await both();
+  const LONGEST = 16_384;
+  /** A target that makes the head as long as may be. */
+  const filled = (method: string, start: string, by: string, end = ''): Asked => {
+    const room = LONGEST - written({ method, target: start + end }).length;
+    const target = start + by.repeat(Math.floor(room / by.length)) + 'a'.repeat(start.includes('?') ? room % by.length : 0) + end;
+    return { method, target };
+  };
+  const asked = ['GET', 'HEAD'].flatMap((method) => [
+    ...['"', '&', "'", '<', '%', '%"', '%zz', 'a', '"&'].map((by) => filled(method, '/fonts?', by)),
+    filled(method, '/', './', 'fonts'),
+    filled(method, '//', '/', 'fonts'),
+  ]);
+  for (const it of asked.slice(0, 2)) assert.equal(written(it).length, LONGEST);
+  await same(at, asked.map((it) => [it, 301]));
+  assert.ok((await ask(at.ours, asked[1]!)).body.length > 80_000);
+  // Not a folder: nothing of the target is repeated.
+  await same(at, [[filled('GET', '/fonts/nothing?', '"'), 404], [filled('GET', '/nothing', '&'), 404], [filled('GET', '/agents?', '"'), 200], [filled('GET', '/fonts/', './', 'LICENSE'), 200]]);
+});
+
 test('files of other types, with times of any kind', { skip }, async (t) => {
   const dir = folder(t);
   mkdirSync(join(dir, 'a b', 'ü'), { recursive: true });

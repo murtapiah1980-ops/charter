@@ -44,11 +44,24 @@ export interface Running {
 /** Lives as long as a test, or as a test file: `node:test` has `after` for that. */
 type Until = Pick<TestContext, 'after'>;
 
+/** What each has to end. The programs go before the folders: one that still runs would write its log to a folder while that is removed. */
+const endings = new WeakMap<Until, { stops: (() => Promise<void>)[]; folders: string[] }>();
+function ending(t: Until): { stops: (() => Promise<void>)[]; folders: string[] } {
+  const there = endings.get(t);
+  if (there) return there;
+  const it: { stops: (() => Promise<void>)[]; folders: string[] } = { stops: [], folders: [] };
+  endings.set(t, it);
+  t.after(async () => {
+    for (const stop of it.stops) await stop();
+    for (const dir of it.folders) rmSync(dir, { recursive: true, force: true });
+  });
+  return it;
+}
+
 /** A folder of its own, which goes at the end. */
 export function folder(t: Until): string {
   const dir = mkdtempSync(join(tmpdir(), 'charter-pages-'));
-  // The program may be about to end, and still write its log there.
-  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  ending(t).folders.push(dir);
   return dir;
 }
 
@@ -80,7 +93,7 @@ export async function startPages(t: Until, env: Record<string, string>, limits?:
     child.kill('SIGKILL');
     await ended;
   };
-  t.after(stop);
+  ending(t).stops.push(stop);
   // It says so once it listens.
   await Promise.race([once(child.stdout, 'data'), ended.then(([status]) => { throw new Error(`charter-door ended with ${String(status)}: ${error}`); })]);
   return { port, stop, pid: child.pid!, said: () => error };
@@ -109,6 +122,6 @@ export async function startDoor(t: Until, env: Record<string, string>, requestSi
     server.close();
     await once(server, 'close');
   };
-  t.after(stop);
+  ending(t).stops.push(stop);
   return { port, stop };
 }

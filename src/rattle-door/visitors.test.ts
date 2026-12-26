@@ -3,7 +3,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,6 +19,8 @@ const MOST_MS = 2_000;
 async function start(t: TestContext): Promise<{ port: number; pid: number }> {
   const [dir, log] = [folder(t), folder(t)];
   for (const name of ['index.html', 'robots.txt']) writeFileSync(join(dir, name), 'a');
+  mkdirSync(join(dir, 'fonts'));
+  writeFileSync(join(dir, 'fonts', 'a.txt'), 'a');
   writeFileSync(join(dir, 'large.txt'), '');
   truncateSync(join(dir, 'large.txt'), 8 * 1024 * 1024);
   return startPages(t, { CHARTER_PAGES_DIR: dir, CHARTER_PAGES_LOG_DIR: log }, { headMs: CUT_MS, takenMs: CUT_MS });
@@ -170,6 +172,41 @@ test('clients who ask very often, with heads of many lengths, take no more memor
   t.diagnostic(`at most ${most} kB`);
   // It was 46 MB when each connection made its own buffers.
   assert.ok(most < 32_000, `${most} kB`);
+});
+
+test('an answer that repeats a long target does not grow what a connection has', { skip }, async (t) => {
+  const { port, pid } = await start(t);
+  const all = await Promise.all(Array.from({ length: REAL.connections }, async () => {
+    const socket = connect(port, '127.0.0.1');
+    t.after(() => socket.destroy());
+    await once(socket, 'connect');
+    return socket;
+  }));
+  /** Each asks for it, and has the whole answer. They stay open. */
+  const each = async (status: number, target: (i: number) => string): Promise<number> => {
+    await Promise.all(all.map(async (socket, i) => {
+      let got = '';
+      const took = (part: Buffer): void => { got += part.toString('latin1'); };
+      socket.on('data', took);
+      socket.write(`GET ${target(i)} HTTP/1.1\r\nHost: a.example\r\n\r\n`);
+      const isWhole = (): boolean => {
+        const at = got.indexOf('\r\n\r\n');
+        return at >= 0 && got.length >= at + 4 + Number(/content-length: (\d+)/i.exec(got)![1]);
+      };
+      while (!isWhole()) await once(socket, 'data');
+      socket.off('data', took);
+      assert.equal(got.slice(9, 12), String(status));
+    }));
+    await sleep(100);
+    return has(pid).kB;
+  };
+  // By then each has used all of its buffers for what comes.
+  const before = await each(404, () => `/nothing?${'a'.repeat(16_000)}`);
+  let more = 0;
+  for (let round = 0; round < 3; round++) more = (await each(301, (i) => `/fonts?${((i + round) % 2 ? '"' : '&').repeat(16_000)}`)) - before;
+  t.diagnostic(`${all.length} connections: ${more} kB more`);
+  // The part for answers, 20 KiB for each, is used now, and the allocator may have a page or two of 2 MiB at that moment. It was 23 MB when the answers were put together there.
+  assert.ok(more < REAL.connections * 20 + 4_500, `${more} kB`);
 });
 
 test('after them the program has no more threads and open files than before', { skip }, async (t) => {
