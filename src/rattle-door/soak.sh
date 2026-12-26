@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs `charter-door pages` in a container of 1 CPU and 64 MiB under the load of soak.ts, which says what makes it fail. On the Rattle server, from a copy of the repo with rattle/bin,
+# Runs `charter-door pages` in a container of half a CPU and 64 MiB, as in service, under the load of soak.ts, which says what makes it fail. On the Rattle server, from a copy of the repo with rattle/bin,
 # web/dist (scripts/build-web.mjs) and the node_modules of Linux.
 #
 #   src/rattle-door/soak.sh <minutes> [seed]
 #
-# KINDS picks some of the hostile requests, and PROGRAM another program than that of rattle/bin.
+# CPUS is what the container gets, or 0.5. KINDS picks some of the hostile requests, and PROGRAM another program than that of rattle/bin.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 name=charter-pages-soak-$$
@@ -12,7 +12,7 @@ program=$(realpath "${PROGRAM:-rattle/bin/charter-door}")
 log=$(mktemp -d); chmod 777 "$log"
 trap 'docker rm -f "$name" "$name-clients" >/dev/null 2>&1 || true; rm -rf "$log"' EXIT
 
-docker run -d --name "$name" --user 1000:1000 --cpus 1 --memory 64m --memory-swap 64m --network none \
+docker run -d --name "$name" --user 1000:1000 --cpus "${CPUS:-0.5}" --memory 64m --memory-swap 64m --network none \
   -v "$program:/charter-door:ro" -v "$PWD/web/dist:/dist:ro" -v "$log:/log" -e CHARTER_PAGES_ADDRESS=127.0.0.1:3702 -e CHARTER_PAGES_DIR=/dist -e CHARTER_PAGES_LOG_DIR=/log \
   node:22 /charter-door pages >/dev/null
 sleep 1

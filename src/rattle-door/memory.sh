@@ -4,7 +4,7 @@
 #
 #   src/rattle-door/memory.sh <stalled|slow|busy|redirect> <file, such as /allow.js, or a folder for redirect> <clients at once> [rounds, or 3]
 #
-# MEM is the limit, or 64m, and PROGRAM another program than that of rattle/bin.
+# CPUS is what the container gets, or 0.5, MEM its limit of memory, or 64m, and PROGRAM another program than that of rattle/bin.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 kind=$1 file=$2 count=$3 rounds=${4:-3}
@@ -13,7 +13,7 @@ name=charter-pages-memory-$$
 log=$(mktemp -d); chmod 777 "$log"
 trap 'docker rm -f "$name" "$name-clients" >/dev/null 2>&1 || true; rm -rf "$log"' EXIT
 
-docker run -d --name "$name" --user 1000:1000 --cpus 1 --memory "${MEM:-64m}" --memory-swap "${MEM:-64m}" --network none \
+docker run -d --name "$name" --user 1000:1000 --cpus "${CPUS:-0.5}" --memory "${MEM:-64m}" --memory-swap "${MEM:-64m}" --network none \
   -v "$program:/charter-door:ro" -v "$PWD/web/dist:/dist:ro" -v "$log:/log" -e CHARTER_PAGES_ADDRESS=127.0.0.1:3702 -e CHARTER_PAGES_DIR=/dist -e CHARTER_PAGES_LOG_DIR=/log \
   node:22 /charter-door pages >/dev/null
 sleep 1

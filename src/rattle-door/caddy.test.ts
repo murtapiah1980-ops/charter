@@ -82,10 +82,10 @@ interface Got {
 }
 
 /** Asks Caddy, on a connection of its own. It fails if the answer is cut off. */
-function ask(port: number, method: string, path: string, { host = MAIN, headers = {}, body }: { host?: string; headers?: Record<string, string>; body?: string } = {}): Promise<Got> {
+function ask(port: number, method: string, path: string, { host = MAIN, headers = {}, body, localAddress }: { host?: string; headers?: Record<string, string>; body?: string; localAddress?: string } = {}): Promise<Got> {
   const from = performance.now();
   return new Promise((resolve, reject) => {
-    const req = request({ port, host: '127.0.0.1', method, path, agent: false, headers: { host, ...(body === undefined || headers['transfer-encoding'] ? {} : { 'content-length': body.length }), ...headers }, timeout: 20_000 }, (res) => {
+    const req = request({ port, host: '127.0.0.1', method, path, agent: false, localAddress, headers: { host, ...(body === undefined || headers['transfer-encoding'] ? {} : { 'content-length': body.length }), ...headers }, timeout: 20_000 }, (res) => {
       const parts: Buffer[] = [];
       res.on('data', (part: Buffer) => parts.push(part));
       res.on('error', reject);
@@ -117,14 +117,16 @@ async function fill(t: Until, port: number): Promise<Socket[]> {
   const held = Array.from({ length: REAL.connections }, () => connect(port, '127.0.0.1').on('error', () => {}));
   t.after(() => { for (const socket of held) socket.destroy(); });
   await Promise.all(held.map((socket) => once(socket, 'connect')));
-  // It is full once one more is closed at once.
-  for (let n = 0; n < 100; n++) {
-    const more = connect(port, '127.0.0.1').on('error', () => {});
-    const isClosed = await Promise.race([once(more, 'close').then(() => true), sleep(100).then(() => false)]);
-    more.destroy();
-    if (isClosed) return held;
-  }
+  for (let n = 0; n < 100; n++) if (await isFull(port)) return held;
   throw new Error('the program is not full');
+}
+
+/** Whether one more is closed at once. */
+async function isFull(port: number): Promise<boolean> {
+  const more = connect(port, '127.0.0.1').on('error', () => {});
+  const isClosed = await Promise.race([once(more, 'close').then(() => true), sleep(100).then(() => false)]);
+  more.destroy();
+  return isClosed;
 }
 
 /** The three kinds of request that the pages program has, with what it says to each. */
@@ -236,6 +238,37 @@ for (const [method, path, status] of KINDS) {
     await backTo(port, 15_000, method, path, status);
   });
 }
+
+// Behind Caddy is the door itself here (`doorApp`), with no host, no facilitator and no Base. So it reads the head and the body of the tick, looks for the lease, and says that it has none:
+// the times are of the way there and back, and of its own work, not of a payment.
+test('slow visitors hold the pages program and hundreds more ask: a tick at the door is as fast as before', { skip }, async (t) => {
+  const env = { CHARTER_PAGES_DIR: await site(), CHARTER_RATTLE_PAGE: 'on' };
+  const [door, pages] = await Promise.all([startDoor(t, env, () => {}), startPages(t, env)]);
+  const port = await startCaddy(t, `127.0.0.1:${pages.port}`, `127.0.0.1:${door.port}`);
+  // Each from an address of its own, as the door limits how many one may send.
+  const ticks = async (): Promise<{ median: number; slowest: number }> => {
+    const all: number[] = [];
+    for (let index = 1; index <= 200; index++) {
+      const it = await ask(port, 'POST', `/v1/leases/${'a'.repeat(32)}/ticks`, { headers: { 'content-type': 'application/json', 'x-payment': 'e30='.repeat(200) }, body: JSON.stringify({ index }), localAddress: `127.0.1.${index}` });
+      assert.deepEqual([it.status, JSON.parse(it.body.toString()).error], [404, 'not_found']);
+      all.push(it.ms);
+    }
+    all.sort((a, b) => a - b);
+    return { median: all[100]!, slowest: all.at(-1)! };
+  };
+  await ticks();
+  const quiet = await ticks();
+  await fill(t, pages.port);
+  // These come by Caddy, which asks the door for them. They ask for the largest file and read nothing.
+  const visitors = Array.from({ length: 300 }, () => connect(port, '127.0.0.1').on('error', () => {}));
+  t.after(() => { for (const socket of visitors) socket.destroy(); });
+  await Promise.all(visitors.map((socket) => once(socket, 'connect')));
+  for (const socket of visitors) socket.pause().write(`GET /allow.js HTTP/1.1\r\nHost: ${MAIN}\r\n\r\n`);
+  const crowd = await ticks();
+  assert.ok(await isFull(pages.port), 'the places were not taken to the end');
+  t.diagnostic(`200 ticks: ${quiet.median.toFixed(1)} ms in the middle and ${quiet.slowest.toFixed(1)} at most when it is quiet, ${crowd.median.toFixed(1)} and ${crowd.slowest.toFixed(1)} with the crowd`);
+  assert.ok(crowd.median < quiet.median + 50, `${crowd.median} ms, and ${quiet.median} when it is quiet`);
+});
 
 /** Waits until the pages program answers this again. */
 async function backTo(port: number, limit: number, method: string, path: string, status: number): Promise<void> {

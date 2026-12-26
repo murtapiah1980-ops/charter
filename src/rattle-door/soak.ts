@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { seeded } from '../door/test-core.js';
 
 /**
- * `charter-door pages` under load, for as many minutes as are given. soak.sh starts both, the program in 1 CPU and 64 MiB. No test, and not run by `npm test`.
+ * `charter-door pages` under load, for as many minutes as are given. soak.sh starts both, the program in half a CPU and 64 MiB. No test, and not run by `npm test`.
  *
  *     node --import tsx soak.ts <port> <folder of the website> <folder of the log> <folder of the program's cgroup> <minutes> [seed]
  *
