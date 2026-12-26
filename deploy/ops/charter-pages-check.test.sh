@@ -8,10 +8,13 @@ mkdir -p "$T/bin" "$T/state" "$T/home/log"
 fails=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; fails=1; }
-# docker: `inspect` and `exec` give what a file says of the container. With $T/hang, the command that it names does not end, not on a TERM either.
+# docker: `inspect` and `exec` give what a file says of the container. With $T/hang, the command that it names ("inspect", or "inspect <container>")
+# does not end, not on a TERM either. With $T/warn, each call also has a warning.
 cat > "$T/bin/docker" <<'S'
 #!/bin/bash
-if [ "$(cat "$T/hang" 2>/dev/null)" = "$1" ]; then trap '' TERM; for _ in $(seq 40); do sleep 1; done; fi
+[ ! -e "$T/warn" ] || echo 'WARNING: Error loading config file: permission denied' >&2
+case "$(cat "$T/hang" 2>/dev/null)" in "$1"|"$1 ${@: -1}") hang=1 ;; *) hang=0 ;; esac
+if [ "$hang" = 1 ]; then trap '' TERM; for _ in $(seq 40); do sleep 1; done; fi
 [ ! -e "$T/no-daemon" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
 case "$1" in
   inspect) cat "$T/${@: -1}.inspect" 2>/dev/null || { echo "Error: No such object" >&2; exit 1; } ;;
@@ -125,6 +128,16 @@ for what in inspect exec; do
   expect 1 'Docker does not answer' $states "docker $what hangs, twice: alert"
   rm "$T/hang"; expect 0 'is healthy' ok/ok/ok 'it answers again'
 done
+# Only the look at the door hangs: that is Docker's fault, not the door's.
+echo 'inspect charter-door' > "$T/hang"; expect 1 'Docker does not answer for charter-door' ok/ok/ok 'docker inspect charter-door hangs, once'
+if grep -q 'The door did not answer\|the door gives no answer' <<<"$out"; then fail "it blames the door: $out"; else pass 'and the door is not blamed'; fi
+expect 1 'Docker does not answer for charter-door' ok/ok/fail 'twice: alert'
+is b exited healthy t6; expect 1 'Whether the door answers is not known' ok/ok/fail 'and charter-pages is stopped too'
+is b running healthy t6; rm "$T/hang"; expect 0 'is healthy' ok/ok/ok 'it answers again'
+# A warning beside a good answer is no part of it, and beside an error it hides nothing.
+touch "$T/warn"; expect 0 'the same files' ok/ok/ok 'Docker warns, and answers'
+mv "$T/charter-pages.inspect" "$T/kept"; expect 1 'there is no container charter-pages' ok/ok/ok 'Docker warns, and there is no container'
+mv "$T/kept" "$T/charter-pages.inspect"; rm "$T/warn"; expect 0 'is healthy' ok/ok/ok 'over'
 touch "$T/no-daemon"; expect 1 'Docker does not answer' ok/ok/ok 'no daemon is not "no container"'; rm "$T/no-daemon"
 expect 0 'is healthy' ok/ok/ok 'over'
 

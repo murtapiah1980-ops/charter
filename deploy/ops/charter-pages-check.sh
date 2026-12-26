@@ -51,12 +51,14 @@ restart() { report pages-restart 'Charter pages: started again' "$@"; }
 differs() { report pages-differs 'Charter pages: not the website of the door' "$@"; }
 nothing() { echo "skipped: nothing to compare: $1"; }
 
-# docker, for a limited time. It returns 1 if there is no such container, or it does not run, and 2 if Docker does not answer.
+# docker, for a limited time. What it says beside its answer, such as a warning, is read only when the call fails. It returns 1 if there is no such container, or it does not run, and 2 if Docker does not answer.
+ERR="$(mktemp)" || ERR=/dev/null
+[ "$ERR" = /dev/null ] || trap 'rm -f "$ERR"' EXIT
 dock() {
   local out rc
-  out="$(timeout -k 2 "${DOCKER_SECONDS:-10}" docker "$@" 2>&1)"; rc=$?
+  out="$(timeout -k 2 "${DOCKER_SECONDS:-10}" docker "$@" 2>"$ERR")"; rc=$?
   if [ "$rc" = 0 ]; then printf '%s\n' "$out"; return 0; fi
-  [ "$rc" != 124 ] && [ "$rc" != 137 ] && grep -qiE 'no such|not running' <<<"$out" && return 1
+  [ "$rc" != 124 ] && [ "$rc" != 137 ] && grep -qiE 'no such|not running' "$ERR" && return 1
   return 2
 }
 look() {
@@ -82,8 +84,10 @@ if [ "$rc" = 2 ]; then
   exit 1
 fi
 door=''; theirs=''
-IFS='|' read -r _ _ _ _ _ door < <(look charter-door)
-if theirs="$(page "${door:-}:3701")"; then stands="Visitors get the pages from the door meanwhile: it answered just now. $DOCS"
+its="$(look charter-door)"; doorRc=$?
+IFS='|' read -r _ _ _ _ _ door <<<"$its"
+if [ "$doorRc" = 2 ]; then stands="Whether the door answers is not known: Docker does not answer for charter-door. $DOCS"
+elif theirs="$(page "${door:-}:3701")"; then stands="Visitors get the pages from the door meanwhile: it answered just now. $DOCS"
 else theirs=''; stands="The door did not answer just now either: look at that first. $DOCS"; fi
 if [ "$rc" = 1 ]; then
   up 2 "there is no container charter-pages. $stands"
@@ -106,6 +110,7 @@ else restart ok 'charter-pages has not started again since the last look'; fi
 [ "$alert$seen" = 11 ] && mkdir -p "$STATE" && echo "$id $started" > "$SEEN"
 
 if [ "$status $health" != 'running healthy' ]; then nothing 'charter-pages is not healthy'; exit "$bad"; fi
+if [ "$doorRc" = 2 ]; then differs 2 "Docker does not answer for charter-door, so the two are not compared. $DOCS"; exit "$bad"; fi
 if [ -z "$theirs" ]; then nothing 'the door gives no answer to /rattle'; exit "$bad"; fi
 theirFiles="$(files charter-door /app/web/dist)"; theirRc=$?
 if [ "$theirRc" = 2 ]; then differs 2 "Docker does not answer, or the files of charter-door can not be read. $DOCS"; exit "$bad"; fi
