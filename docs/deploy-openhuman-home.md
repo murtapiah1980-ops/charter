@@ -73,8 +73,7 @@ On the box, as in `docs/ops.md` ("Changing a price", step 3):
 ```bash
 cp -a /opt/charter /opt/charter.bak-20261116-preopenhuman
 # from the Mac, in the branch's tree: rsync without node_modules, dist, web/dist, .git, .superpowers, .worktrees; no --delete
-docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build --wait charter-door
-# if charter-pages runs, it too, or the pages below stay the old ones: docs/ops.md, "The pages in Rattle", "To update the website"
+# then build and start it: docs/ops.md, "The pages in Rattle": "The door alone", or "To update the website" if charter-pages is installed
 ```
 
 Check: `curl -s https://charterhome.dev/llms.txt | grep -c "OpenHuman on Charter"` is 1;
@@ -97,9 +96,9 @@ docker tag charter-hermes:pre-1116 charter-hermes:latest
 ```
 
 A home created meanwhile keeps running on the image it was created from until its next re-create. The
-door: `rm -rf /opt/charter && mv /opt/charter.bak-20261116-preopenhuman /opt/charter`, then the same
-`compose up -d --build charter-door`. That tree is older than `charter-pages` and can't build it. If it runs, `docker stop charter-pages`,
-and the door answers the pages, or go back in Caddy (docs/ops.md, "Caddy on the box").
+door: if `charter-pages` runs, `docker stop charter-pages` first, or go back in Caddy (docs/ops.md, "Caddy on the box"): that tree is
+older than it and can't build it, and the door answers the pages. Then `rm -rf /opt/charter && mv /opt/charter.bak-20261116-preopenhuman /opt/charter`, and
+`docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build --wait charter-door`.
 
 ## Not covered
 

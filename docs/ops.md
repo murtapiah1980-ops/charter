@@ -120,7 +120,7 @@ after that it asks `charter-door` at once. So what a visitor waits:
 
 While it stays frozen or not reachable, whoever comes first after each 10 seconds waits again. `src/rattle-door/caddy.test.ts` has these cases, but for the third and the last, with this snippet as it is.
 
-**To install** (each step with the owner's yes). As root on the box, with the merged tree at `/opt/charter`. The order matters: the door from this tree, `charter-pages` from the same tree, the comparison, and only then Caddy.
+**To install** (each step with the owner's yes). As root on the box. First the tree, with a copy of the old one made before: `cp -a /opt/charter /opt/charter.bak-<time>`, then the merged tree into `/opt/charter`, as in "Changing a price", step 3. Nothing that runs changes by that. The order matters: the door from this tree, `charter-pages` from the same tree, the comparison, and only then Caddy.
 
 *1. Is the live door built from this tree?* If not, `charter-pages` would bring browser code that nobody has deployed yet, also the code that pays, and the comparison below can't say that nothing differs. No image says its commit, and `/opt/charter` has no
 `.git`, so the commit of each deploy has to be written down. Whether it is this tree can be seen from the files, with an image that nothing runs from:
@@ -134,7 +134,7 @@ docker run --rm --network none charter-door:this-tree sh -c "$SUMS" | diff /root
 docker rmi charter-door:this-tree
 ```
 
-Without `the same tree`, deploy the door from this tree first ("Changing a price", step 3, has the way). That is a step of its own: it needs its own yes, and a watch on the next payments before anything else is done. Then look again.
+Without `the same tree`, deploy the door from this tree first: "The door alone", below, which keeps the image that runs now under a name. That is a step of its own: it needs its own yes, and a watch on the next payments before anything else is done. Then look again.
 
 *2. The container:*
 
@@ -171,14 +171,30 @@ charter-pages-check.sh --alert                                                  
 
 *4. Caddy,* as below, with the looks after it.
 
-**To update the website, and at each deploy of the door,** build both images from the same tree before either is started again:
+**The door alone,** only while `charter-pages` is not installed. The tag goes on the image that runs, before the build takes `charter-door:local` for the new one. If a step fails, the ones after it are not done, and only `deployed` at the end is good:
 
 ```sh
 cd /opt/charter
 WAS=pre-$(date -u +%Y%m%d-%H%M%S); echo "$WAS"      # write it down, with the commit of the new tree
-docker tag charter-door:local charter-door:$WAS && docker tag charter-pages:local charter-pages:$WAS
-docker compose -f deploy/door/docker-compose.yml build charter-door && docker compose -f deploy/pages/docker-compose.yml build
-docker compose -f deploy/door/docker-compose.yml up -d --wait charter-door && docker compose -f deploy/pages/docker-compose.yml up -d
+docker tag "$(docker inspect -f '{{.Image}}' charter-door)" "charter-door:$WAS" &&
+  docker compose -f deploy/door/docker-compose.yml build charter-door &&
+  docker compose -f deploy/door/docker-compose.yml up -d --wait charter-door && echo deployed
+```
+
+`No such image` at the tag, and nothing was built: somebody built `charter-door:local` before without starting it, and Docker on the box keeps no image without a name, also not one that runs. There is no image to go back to then. Build one from the tree of the last deploy (its `/opt/charter.bak-<time>`)
+under a name of its own, `docker build -f deploy/door/Dockerfile -t "charter-door:$WAS" .` in that folder, and go on with the `build`. So who only builds gives the image that runs a name first.
+
+**To update the website, and at each deploy of the door,** once `charter-pages` is installed. This is in place of the block above, not after it: both images are built from the same tree before either is started again:
+
+```sh
+cd /opt/charter
+WAS=pre-$(date -u +%Y%m%d-%H%M%S); echo "$WAS"      # write it down, with the commit of the new tree
+docker tag "$(docker inspect -f '{{.Image}}' charter-door)" "charter-door:$WAS" &&
+  docker tag "$(docker inspect -f '{{.Image}}' charter-pages)" "charter-pages:$WAS" &&
+  docker compose -f deploy/door/docker-compose.yml build charter-door &&
+  docker compose -f deploy/pages/docker-compose.yml build &&
+  docker compose -f deploy/door/docker-compose.yml up -d --wait charter-door &&
+  docker compose -f deploy/pages/docker-compose.yml up -d && echo deployed
 ```
 
 `--wait` is needed: while `charter-pages` is replaced, and for up to 10 seconds after, Caddy asks the door for the pages. A door that is still starting can't give them, and they would be 502.
@@ -187,10 +203,20 @@ docker compose -f deploy/door/docker-compose.yml up -d --wait charter-door && do
 
 ```sh
 WAS=pre-...
-docker tag charter-pages:$WAS charter-pages:local && docker compose -f /opt/charter/deploy/pages/docker-compose.yml up -d --no-build
+docker tag "charter-pages:$WAS" charter-pages:local && docker compose -f /opt/charter/deploy/pages/docker-compose.yml up -d --no-build
 ```
 
-**When the door goes back to an older image, `docker stop charter-pages` first,** or new browser code asks an older API. The door then gives its own pages, and `pages` alerts. Start `charter-pages` again only from the image of the same deploy: tag it as above.
+`pages-differs` then alerts if a file of the two is not the same, and it is right: the website is older than the door until both are built again.
+
+**When the door goes back to an older image, `docker stop charter-pages` first,** if it is installed, or new browser code asks an older API:
+
+```sh
+WAS=pre-...
+docker stop charter-pages      # "No such container" is fine where it is not installed
+docker tag "charter-door:$WAS" charter-door:local && docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --no-build --wait charter-door && echo back
+```
+
+The door then gives its own pages, and `pages` alerts. Start `charter-pages` again only from the image of the same deploy: tag it as above.
 
 A door deployed alone leaves the old website in charge, and `pages-differs` says so within 10 minutes if a file of it changed. A door that is only started again, as for a setting, needs nothing here. Built one after the other, both have the files with the same times, so an ETag is the same from both.
 
@@ -261,10 +287,10 @@ grep -c "$UA" /root/charter-pages/log/requests-pages.jsonl      # 1
 grep -c "$UA" /root/charter-door/data/requests.jsonl            # 0
 ```
 
-Then each of the four names, over each version of HTTP. Each line has to begin with 200. HTTP/3 needs a `curl` that has it (`curl --version` says `HTTP3`), from a machine that reaches the box over UDP:
+Then each of the four names, over each version of HTTP. Each line has to begin with 200. Run it in the repo, on another machine that reaches the box over UDP. HTTP/3 needs a `curl` that has it (`curl --version` says `HTTP3`; the one of macOS does not). There have to be 36 lines:
 
 ```sh
-for name in $(grep -E '^[a-z0-9].*\{$' /opt/charter/deploy/door/Caddy.snippet | tr -d ',{'); do for path in / /agents /allow; do for v in --http1.1 --http2 --http3-only; do
+for name in $(grep -E '^[a-z0-9].*\{$' deploy/door/Caddy.snippet | tr -d ',{'); do for path in / /agents /allow; do for v in --http1.1 --http2 --http3-only; do
   curl -s -o /dev/null -m 20 -w "%{http_code} HTTP/%{http_version} %{size_download} $name$path\n" $v "https://$name$path"
 done; done; done
 ```
@@ -750,10 +776,10 @@ Done 2026-11-04 (TOON era), 30 s at 5000 to one hour at 7000, no live lease, in 
    `/opt/refuel/deploy/sign-write.sh -k /root/keys-refuel/operator-write.key -X POST -p /routes/peers -b '{"prefix":"g.toon.69b2a212547e7a9c.charter-tick","peer_id":"toon2","price":7000}' -u http://172.18.0.2:4000`
    (172.18.0.2 is `deploy-connector-rust-1`; the answer echoes the route with `"source":"runtime"`). Read back
    at `https://connector.mainnet.toonprotocol.dev/ilp` under `routes`.
-3. Door: `cp -a /opt/charter /opt/charter.bak-<date>`, rsync the tree from the Mac (no `node_modules`, `dist`,
-   `web/dist`, `.git`, `.superpowers`), `docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build --wait charter-door`
-   (always name the service: the compose file also holds `charter-social`). If `charter-pages` runs, build and start it too:
-   "The pages in Rattle", "To update the website".
+3. Door: `cp -a /opt/charter /opt/charter.bak-<date>` before anything is copied over it, rsync the tree from the Mac (no `node_modules`, `dist`,
+   `web/dist`, `.git`, `.superpowers`), then build and start it as in "The pages in Rattle": "The door alone", or "To update the website" if `charter-pages` is installed.
+   Both first keep the image that runs under a name, to go back to
+   (always name the service: the compose file also holds `charter-social`).
    `GET /v1/offers` shows the new offer once the host has published it; a bare `POST /v1/leases/<id>/ticks`
    answers 402 with the new amount on both schemes.
 4. Proof over TOON from the `toon` VM (Edison's node): lease `d5668d8cc9a9c79a646d1c29a79c4063`, a 120 s python
@@ -1275,7 +1301,8 @@ chmod 600 /root/charter-social/social.env && chmod 400 /root/charter-social/secr
 
 **Build the image first.** `charter-social` has no `build:` of its own: it runs the door's image
 `charter-door:local`, and an image built before this service existed has no `dist/social/main.js`, so the
-container would crash-loop. With Drew's go, after the tree in `/opt/charter` is updated:
+container would crash-loop. With Drew's go, after the tree in `/opt/charter` is updated, first a name for the image that runs, or
+Docker deletes it with the build and the door has nothing to go back to: `docker tag charter-door:local charter-door:pre-$(date -u +%Y%m%d-%H%M%S)`. Then
 `docker compose -f /opt/charter/deploy/door/docker-compose.yml build charter-door`. That rebuilds the image
 the door runs too, so the door picks up whatever code is in the tree the next time its container is
 re-created. If `charter-pages` runs, build its image now too, and start it again with the door ("The pages in Rattle"). Only build; do not run a bare `up -d` or `up -d --build` here, which would re-create the door now.
@@ -2406,8 +2433,8 @@ know its images.
 1. Drew sets the price and says go. The Rattle branches are merged.
 2. The door, on the box. In `door.env`:
    `CHARTER_LARGE_HOSTS=fe0ace0d617c679f204fe40292b385112f55deb12fc8cd48966ef3be8c3ea03a`. Leave `CHARTER_HOST_DEPOSIT` unset
-   or at least 400000; `CHARTER_PROBE_CAPITAL_CAP` needs 500000 free, and the door's wallet that much USDC. Deploy with
-   `docker compose -f /opt/charter/deploy/door/docker-compose.yml up -d --build --wait charter-door` (and `charter-pages`, if it runs: "The pages in Rattle"), then check that hel1 is still
+   or at least 400000; `CHARTER_PROBE_CAPITAL_CAP` needs 500000 free, and the door's wallet that much USDC. Deploy it
+   as in "The pages in Rattle" ("The door alone", or "To update the website" if `charter-pages` is installed), then check that hel1 is still
    in `GET /v1/offers`.
 3. The server: put the merged commit in `/home/charter/src/charter`. As `charter`: `npm ci && npm run build && npm install -g
    --prefix ~/.local .`. As root: the image commands above, both checks included.

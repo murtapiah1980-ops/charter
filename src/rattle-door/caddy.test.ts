@@ -241,7 +241,7 @@ for (const [method, path, status] of KINDS) {
 
 // Behind Caddy is the door itself here (`doorApp`), with no host, no facilitator and no Base. So it reads the head and the body of the tick, looks for the lease, and says that it has none:
 // the times are of the way there and back, and of its own work, not of a payment.
-test('slow visitors hold the pages program and hundreds more ask: a tick at the door is as fast as before', { skip }, async (t) => {
+test('slow visitors hold the pages program and hundreds more ask: a tick at the door takes less than 25 ms more, in the middle', { skip }, async (t) => {
   const env = { CHARTER_PAGES_DIR: await site(), CHARTER_RATTLE_PAGE: 'on' };
   const [door, pages] = await Promise.all([startDoor(t, env, () => {}), startPages(t, env)]);
   const port = await startCaddy(t, `127.0.0.1:${pages.port}`, `127.0.0.1:${door.port}`);
@@ -263,11 +263,14 @@ test('slow visitors hold the pages program and hundreds more ask: a tick at the 
   const visitors = Array.from({ length: 300 }, () => connect(port, '127.0.0.1').on('error', () => {}));
   t.after(() => { for (const socket of visitors) socket.destroy(); });
   await Promise.all(visitors.map((socket) => once(socket, 'connect')));
-  for (const socket of visitors) socket.pause().write(`GET /allow.js HTTP/1.1\r\nHost: ${MAIN}\r\n\r\n`);
+  // 'readable' comes with the first bytes and takes no more than a buffer of them: each one has its answer under way before the ticks.
+  const begun = visitors.map((socket) => once(socket, 'readable'));
+  for (const socket of visitors) socket.write(`GET /allow.js HTTP/1.1\r\nHost: ${MAIN}\r\n\r\n`);
+  await Promise.all(begun);
   const crowd = await ticks();
   assert.ok(await isFull(pages.port), 'the places were not taken to the end');
   t.diagnostic(`200 ticks: ${quiet.median.toFixed(1)} ms in the middle and ${quiet.slowest.toFixed(1)} at most when it is quiet, ${crowd.median.toFixed(1)} and ${crowd.slowest.toFixed(1)} with the crowd`);
-  assert.ok(crowd.median < quiet.median + 50, `${crowd.median} ms, and ${quiet.median} when it is quiet`);
+  assert.ok(crowd.median < quiet.median + 25, `${crowd.median} ms, and ${quiet.median} when it is quiet`);
 });
 
 /** Waits until the pages program answers this again. */
