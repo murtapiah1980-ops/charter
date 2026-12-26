@@ -36,7 +36,7 @@
 
 - **The files are read once, at start.** A new website is a new image, as today. So a request's path only chooses from a table, and no path from outside ever reaches the disk.
 - **One lock for the data folder:** `flock` around the program, on `/data/door.lock`, as on the hosts. The pages program does not take it.
-- **Falling back is Caddy's work:** two upstreams, the pages program first and the TypeScript door second.
+- **Falling back is Caddy's work:** two upstreams, the pages program first and the TypeScript door second. (Built otherwise: `handle_errors` asks the door, as `deploy/door/Caddy.snippet` has it. With two upstreams Caddy asks the second again only for a GET once a connection was made, so HEAD and OPTIONS were 502 with the program full or frozen.)
 - **A payment whose answer was lost is undecided for a while.** The door asks Base until it knows. Until then that lease's ticks answer 503 `retry_later`.
 - **The live source is already main,** but for `src/x402/claims.ts`, whose change is for hosts only (compared by hash on 2026-12-26). So step 1's deploy is main plus Tasks 1 and 2.
 
@@ -190,7 +190,7 @@ What the TypeScript door does today, to be matched (read `node_modules/send/inde
 **Interfaces:**
 - The container `charter-pages`: `debian:bookworm-slim` with the program and `web/dist`, user 1000, read-only, no capabilities, 64 MiB and half a CPU, on `relay_deploy_net`, port 3702 exposed and not published. Its one volume is `/root/charter-pages/log`. Its health check is `charter-door health 3702`.
 - `scripts/compare-pages.ts <address A> <address B>`: every file and every hostile path of Task 4, and exits with 1 at a difference.
-- In `Caddy.snippet`, in place of the one `reverse_proxy`:
+- In `Caddy.snippet`, in place of the one `reverse_proxy` (what was built has `handle_errors` in place of the second upstream, for the reason given under "Falling back is Caddy's work": `deploy/door/Caddy.snippet` is what holds):
 
 ```caddyfile
 	# Pages come from the Rattle program, and from the TypeScript door if that does not answer. The API and the campaign link stay with the door.
